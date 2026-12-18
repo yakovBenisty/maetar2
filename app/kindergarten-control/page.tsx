@@ -1,0 +1,304 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { AgGridReact } from 'ag-grid-react'
+import { ModuleRegistry, AllCommunityModule, type ColDef } from 'ag-grid-community'
+import 'ag-grid-community/styles/ag-grid.css'
+import 'ag-grid-community/styles/ag-theme-alpine.css'
+import { defaultColDefWithFilter } from '@/app/components/gridDefaults'
+import type { KgReport, KgRow, StudentCheck, KgSettings } from '@/lib/kindergarten-control'
+
+ModuleRegistry.registerModules([AllCommunityModule])
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const FILE_LABELS: Record<string, string> = { itur: 'איתור תלמידים', mazevet: 'מצבת', amhi: 'אמח"י', shguim: 'שגויים' }
+
+function currentPeriod(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+const fmtPeriod = (p: string) => { const [y, m] = p.split('-'); return `${m}/${y}` }
+const fmt = (v: number | null | undefined) => (v === null || v === undefined ? '—' : Math.round(v * 100) / 100).toLocaleString('he-IL')
+
+// ─── Summary card: שלושה מספרים כמו בדוח החודשי ──────────────────────────────────
+
+function GapCard({ title, a, b, gap, note, children }: {
+  title: string
+  a: { label: string; value: number | null }
+  b: { label: string; value: number | null }
+  gap: number | null
+  note?: string
+  children?: React.ReactNode
+}) {
+  const gapColor = gap === null ? 'text-[#636c76]' : gap === 0 ? 'text-[#1a7f37]' : 'text-[#cf222e]'
+  return (
+    <div className="bg-white border border-[#d1d9e0] rounded-xl overflow-hidden flex flex-col">
+      <div className="px-4 py-2.5 bg-[#f6f8fa] border-b border-[#d1d9e0] font-semibold text-sm text-[#1f2328]">{title}</div>
+      <div className="grid grid-cols-3 text-center divide-x divide-x-reverse divide-[#d1d9e0]">
+        {[a, b].map(x => (
+          <div key={x.label} className="px-2 py-3">
+            <p className="text-xs text-[#636c76]">{x.label}</p>
+            <p className="text-2xl font-bold text-[#1f2328] mt-1">{fmt(x.value)}</p>
+          </div>
+        ))}
+        <div className="px-2 py-3">
+          <p className="text-xs text-[#636c76]">פער</p>
+          <p className={`text-2xl font-bold mt-1 ${gapColor}`}>{fmt(gap)}</p>
+        </div>
+      </div>
+      {(note || children) && (
+        <div className="px-4 py-2.5 border-t border-[#d1d9e0] text-xs text-[#636c76] flex flex-col gap-1">
+          {note && <p className="text-[#9a6700]">{note}</p>}
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Page ─────────────────────────────────────────────────────────────────────
+
+export default function KindergartenControlPage() {
+  const [period, setPeriod] = useState('')
+  const [report, setReport] = useState<KgReport | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [onlyIssues, setOnlyIssues] = useState(true)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [draft, setDraft] = useState<KgSettings | null>(null)
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search).get('period')
+    setPeriod(p && /^\d{4}-\d{2}$/.test(p) ? p : currentPeriod())
+  }, [])
+
+  const load = useCallback(async (p: string) => {
+    if (!p) return
+    setLoading(true); setError('')
+    try {
+      const d = await fetch(`/api/kindergarten-control?period=${p}`, { cache: 'no-store' }).then(r => r.json())
+      if (!d?.ok) throw new Error(d?.error ?? 'שגיאה')
+      setReport(d.report)
+      setDraft(d.report.settings)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'שגיאה'); setReport(null)
+    } finally { setLoading(false) }
+  }, [])
+
+  useEffect(() => {
+    if (!period) return
+    window.history.replaceState(null, '', `?period=${period}`)
+    load(period)
+  }, [period, load])
+
+  const saveSettings = async () => {
+    if (!draft) return
+    await fetch('/api/kindergarten-control', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) })
+    setSettingsOpen(false)
+    load(period)
+  }
+
+  const missingFiles = report ? Object.entries(report.files).filter(([, v]) => !v).map(([k]) => FILE_LABELS[k]) : []
+  const hasItur = !!report?.files.itur
+
+  // ── טבלת גנים ─────────────────────────────────────────────────────────────
+  const kgRows = useMemo(() => {
+    if (!report) return []
+    return onlyIssues
+      ? report.kindergartens.filter(k =>
+          k.wrong_students > 0 || k.not_in_mazevet > 0 || k.other_kg_in_mazevet > 0 ||
+          k.deviation_entitlement > 0 || k.aide_eligible !== k.mazevet_trom_over || !k.in_itur || !k.in_amhi)
+      : report.kindergartens
+  }, [report, onlyIssues])
+
+  const kgCols = useMemo<ColDef<KgRow>[]>(() => [
+    { field: 'mosad_name', headerName: 'גן', minWidth: 150, pinned: 'right' },
+    { field: 'mosad_code', headerName: 'סמל', width: 95 },
+    { field: 'sug_hinuch', headerName: 'סוג חינוך', width: 100 },
+    { field: 'itur_total', headerName: 'איתור', width: 85, type: 'numericColumn' },
+    { field: 'itur_age3', headerName: 'גיל 3', width: 80, type: 'numericColumn' },
+    { field: 'itur_age4', headerName: 'גיל 4', width: 80, type: 'numericColumn' },
+    { field: 'itur_hova', headerName: 'חובה', width: 80, type: 'numericColumn' },
+    { field: 'mazevet_total', headerName: 'מצבת', width: 85, type: 'numericColumn' },
+    { field: 'mazevet_trom', headerName: 'מצבת טרום', width: 100, type: 'numericColumn' },
+    { field: 'mazevet_hova', headerName: 'מצבת חובה', width: 100, type: 'numericColumn' },
+    { field: 'amhi_34', headerName: 'אמח"י 3-4', width: 95, type: 'numericColumn' },
+    { field: 'amhi_56', headerName: 'אמח"י 5-6', width: 95, type: 'numericColumn' },
+    { field: 'deviation_entitlement', headerName: 'זכאות סטייה', width: 105, type: 'numericColumn' },
+    {
+      headerName: 'סייעת שנייה', width: 120,
+      valueGetter: p => p.data ? (p.data.aide_eligible ? (p.data.mazevet_trom_over ? 'זכאי' : 'זכאי (אמח"י בלבד)') : (p.data.mazevet_trom_over ? 'מצבת בלבד' : '')) : '',
+      cellStyle: p => (p.data && p.data.aide_eligible !== p.data.mazevet_trom_over ? { color: '#9a6700', fontWeight: 600 } : null) as never,
+    },
+    { field: 'wrong_students', headerName: 'שגויים', width: 85, type: 'numericColumn', cellStyle: p => (p.value > 0 ? { color: '#cf222e', fontWeight: 700 } : null) as never },
+    { field: 'not_in_mazevet', headerName: 'לא במצבת', width: 95, type: 'numericColumn', cellStyle: p => (p.value > 0 ? { color: '#cf222e' } : null) as never },
+    { field: 'other_kg_in_mazevet', headerName: 'בגן אחר במצבת', width: 115, type: 'numericColumn', cellStyle: p => (p.value > 0 ? { color: '#cf222e' } : null) as never },
+    { headerName: 'הערה', minWidth: 150, valueGetter: p => !p.data ? '' : !p.data.in_itur ? 'אין תלמידים באיתור' : !p.data.in_amhi ? 'לא מופיע באמח"י' : '' },
+  ], [])
+
+  // ── תלמידים עם בעיה ───────────────────────────────────────────────────────
+  const problemStudents = useMemo(
+    () => (report?.students ?? []).filter(s => s.errors.length > 0 || s.status !== 'תקין')
+      .sort((a, b) => a.mosad_name.localeCompare(b.mosad_name, 'he')),
+    [report],
+  )
+
+  const stCols = useMemo<ColDef<StudentCheck>[]>(() => [
+    { field: 'mosad_name', headerName: 'גן', minWidth: 140 },
+    { field: 'mosad_code', headerName: 'סמל', width: 95 },
+    { field: 'student_id', headerName: 'ת"ז', width: 110 },
+    { field: 'first_name', headerName: 'שם פרטי', width: 110 },
+    { field: 'last_name', headerName: 'שם משפחה', width: 110 },
+    { field: 'birth_date', headerName: 'תאריך לידה', width: 110 },
+    { field: 'age_group', headerName: 'קבוצת גיל', width: 95 },
+    { field: 'status', headerName: 'מצבת', width: 120, cellStyle: p => (p.value !== 'תקין' ? { color: '#cf222e', fontWeight: 600 } : null) as never },
+    { field: 'mazevet_mosad', headerName: 'גן במצבת', width: 100 },
+    { headerName: 'שגיאה בקובץ השגויים', minWidth: 300, flex: 1, valueGetter: p => p.data?.errors.join(' | ') ?? '' },
+  ], [])
+
+  const exportExcel = async () => {
+    if (!report) return
+    const XLSX = await import('xlsx')
+    const wb = XLSX.utils.book_new()
+    const st = problemStudents.map(s => ({
+      'גן': s.mosad_name, 'סמל מוסד': s.mosad_code, 'ת"ז': s.student_id, 'שם פרטי': s.first_name, 'שם משפחה': s.last_name,
+      'תאריך לידה': s.birth_date, 'קבוצת גיל': s.age_group, 'סטטוס מצבת': s.status, 'גן במצבת': s.mazevet_mosad ?? '',
+      'שגיאה': s.errors.join(' | '),
+    }))
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(st), 'תלמידים לבדיקה')
+    const kg = report.kindergartens.map(k => ({
+      'גן': k.mosad_name, 'סמל מוסד': k.mosad_code, 'סוג חינוך': k.sug_hinuch,
+      'איתור': k.itur_total, 'גיל 3': k.itur_age3, 'גיל 4': k.itur_age4, 'חובה': k.itur_hova,
+      'מצבת': k.mazevet_total, 'מצבת טרום': k.mazevet_trom, 'מצבת חובה': k.mazevet_hova,
+      'אמח"י 3-4': k.amhi_34 ?? '', 'אמח"י 5-6': k.amhi_56 ?? '',
+      'זכאות ילדי סטייה': k.deviation_entitlement, 'זכאי לסייעת שנייה (אמח"י)': k.aide_eligible ? 'כן' : '',
+      'שגויים': k.wrong_students, 'לא במצבת': k.not_in_mazevet, 'בגן אחר במצבת': k.other_kg_in_mazevet,
+    }))
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kg), 'גנים')
+    XLSX.writeFile(wb, `בקרת_גנים_${report.period}.xlsx`)
+  }
+
+  const sum = report?.summary
+  const inputCls = 'bg-white border border-[#d1d9e0] text-[#1f2328] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#0969da]'
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-end justify-between gap-3 flex-wrap">
+        <div>
+          <h1 className="text-2xl font-bold text-[#1f2328] mb-1">בקרת גני ילדים</h1>
+          <p className="text-[#636c76] text-sm">ילדים ברשות מול מתוקצבים, סייעת שנייה וילדי סטייה — מקבצי הרשות מול קבצי המיתר של אותו חודש.</p>
+        </div>
+        <div className="flex items-end gap-2 flex-wrap">
+          <div>
+            <label className="block text-xs text-[#636c76] mb-1.5 font-medium">חודש</label>
+            <input type="month" value={period} onChange={e => e.target.value && setPeriod(e.target.value)} className={inputCls} />
+          </div>
+          <a href={`/authority-files`} className="px-3 py-2 text-sm border border-[#d1d9e0] rounded-lg text-[#0969da] hover:bg-[#ddf4ff]">📁 טעינת קבצים</a>
+          <button onClick={() => setSettingsOpen(o => !o)} className="px-3 py-2 text-sm border border-[#d1d9e0] rounded-lg text-[#636c76] hover:bg-[#f0f3f6]">⚙️ הגדרות</button>
+          <button onClick={exportExcel} disabled={!report || !hasItur} className="px-3 py-2 text-sm bg-[#1a7f37] text-white rounded-lg hover:bg-[#116329] disabled:opacity-50">📥 Excel</button>
+        </div>
+      </div>
+
+      {settingsOpen && draft && (
+        <div className="bg-white border border-[#d1d9e0] rounded-xl p-4 flex items-end gap-4 flex-wrap">
+          {([
+            ['deviation_class_size', 'תקן ילדים בגן מיוחד (זכאות סטייה = התקן פחות הילדים)'],
+            ['aide_threshold', 'סף משובצים 3-4 לזכאות לסייעת שנייה'],
+            ['aide_topic', 'קוד נושא סייעת שנייה (מוכרים)'],
+          ] as [keyof KgSettings, string][]).map(([k, label]) => (
+            <div key={k}>
+              <label className="block text-xs text-[#636c76] mb-1.5 font-medium">{label}</label>
+              <input type="number" value={draft[k]} onChange={e => setDraft({ ...draft, [k]: Number(e.target.value) })} className={`${inputCls} w-32`} />
+            </div>
+          ))}
+          <button onClick={saveSettings} className="px-4 py-2 text-sm bg-[#0969da] text-white rounded-lg hover:bg-[#0550ae]">שמור וחשב מחדש</button>
+        </div>
+      )}
+
+      {error && <div className="bg-[#ffebe9] border border-[#cf222e] rounded-xl px-4 py-3 text-[#cf222e] text-sm">{error}</div>}
+      {loading && <div className="text-sm text-[#636c76]">⏳ מחשב...</div>}
+
+      {report && (
+        <>
+          <div className="flex items-center gap-2 flex-wrap text-xs">
+            {Object.entries(report.files).map(([k, v]) => (
+              <span key={k} className={`px-2 py-1 rounded-full border ${v ? 'border-[#1a7f37] text-[#116329] bg-[#dafbe1]' : 'border-[#d4a72c] text-[#9a6700] bg-[#fff8c5]'}`}>
+                {v ? '✅' : '⚠️'} {FILE_LABELS[k]}{v ? ` · ${v.rows.toLocaleString()}` : ' · לא נטען'}
+              </span>
+            ))}
+            <span className="text-[#636c76]">שנת לימודים {report.school_year_start}–{report.school_year_start + 1}</span>
+          </div>
+
+          {missingFiles.length > 0 && (
+            <div className="bg-[#fff8c5] border border-[#d4a72c] rounded-xl px-4 py-3 text-sm text-[#9a6700]">
+              חסרים קבצים לחודש {fmtPeriod(report.period)}: {missingFiles.join(', ')}. החישובים שתלויים בהם מוצגים חלקית.{' '}
+              <a href="/authority-files" className="underline">לטעינה</a>
+            </div>
+          )}
+
+          {sum && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              <GapCard title="1.1 פערי קליטה"
+                a={{ label: 'ילדים ברשות', value: hasItur ? sum.children.authority : null }}
+                b={{ label: 'ילדים מתוקצבים', value: sum.children.budgeted }}
+                gap={hasItur ? sum.children.gap : null}
+                note={sum.children.budgeted === null ? 'קבצי GY003/GY019 של החודש לא נמצאו' : undefined}>
+                <p>מתוקצבים: GY003 {fmt(sum.children.budgeted_gy003)} + ילדי חובה GY019 {fmt(sum.children.budgeted_gy019_hova)}</p>
+                {hasItur && <p><strong className="text-[#cf222e]">{sum.children.wrong_kindergartens}</strong> גנים שגויים · <strong className="text-[#cf222e]">{sum.children.wrong_students}</strong> ילדים שגויים</p>}
+                {hasItur && report.files.mazevet && <p>{sum.children.not_in_mazevet} לא במצבת · {sum.children.other_kg_in_mazevet} רשומים במצבת בגן אחר</p>}
+                {report.errors_outside_itur > 0 && <p>{report.errors_outside_itur} שגויים נוספים שאינם תלמידים באיתור</p>}
+              </GapCard>
+
+              <GapCard title="1.3 סייעת שנייה"
+                a={{ label: 'גנים זכאים', value: report.files.amhi ? sum.aide.eligible : null }}
+                b={{ label: 'גנים מתוקצבים', value: sum.aide.budgeted }}
+                gap={report.files.amhi ? sum.aide.gap : null}>
+                <p>זכאי = {report.settings.aide_threshold} ומעלה משובצים בגילאי 3-4 באמח&quot;י · מתוקצבים = יחידות נושא {report.settings.aide_topic} במוכרים</p>
+                <p>תלמידי טרום בגנים הזכאים: אמח&quot;י {fmt(sum.aide.amhi_trom_students)} · מצבת {fmt(sum.aide.mazevet_trom_students)} ({sum.aide.mazevet_eligible} גנים)</p>
+              </GapCard>
+
+              <GapCard title="1.4 ילדי סטייה"
+                a={{ label: 'זכאות', value: hasItur && report.files.amhi ? sum.deviation.entitlement : null }}
+                b={{ label: 'מתוקצבים', value: sum.deviation.budgeted }}
+                gap={hasItur && report.files.amhi ? sum.deviation.gap : null}>
+                <p>זכאות = לכל גן מיוחד ({sum.deviation.special_kindergartens} גנים): {report.settings.deviation_class_size} פחות מספר הילדים באיתור · מתוקצבים = ילדי סטייה ב-GY019</p>
+              </GapCard>
+            </div>
+          )}
+
+          {hasItur && (
+            <>
+              <div className="bg-white border border-[#d1d9e0] rounded-xl p-4 flex flex-col gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <h2 className="font-semibold text-[#1f2328]">תלמידים לבדיקה ({problemStudents.length.toLocaleString()})</h2>
+                  <span className="text-xs text-[#636c76]">מופיעים בקובץ השגויים, לא רשומים במצבת, או רשומים במצבת בגן אחר</span>
+                </div>
+                {problemStudents.length === 0 ? (
+                  <p className="text-sm text-[#1a7f37]">✅ כל התלמידים באיתור תקינים</p>
+                ) : (
+                  <div className="ag-theme-alpine" style={{ height: Math.min(460, 60 + problemStudents.length * 42) }}>
+                    <AgGridReact<StudentCheck> theme="legacy" rowData={problemStudents} columnDefs={stCols} enableRtl defaultColDef={defaultColDefWithFilter} />
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white border border-[#d1d9e0] rounded-xl p-4 flex flex-col gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <h2 className="font-semibold text-[#1f2328]">גנים ({kgRows.length} מתוך {report.kindergartens.length})</h2>
+                  <label className="flex items-center gap-1.5 text-xs text-[#636c76] cursor-pointer">
+                    <input type="checkbox" checked={onlyIssues} onChange={e => setOnlyIssues(e.target.checked)} className="accent-[#0969da]" />
+                    רק גנים עם פער, שגויים, זכאות לסטייה או אי-התאמה בין המקורות
+                  </label>
+                </div>
+                <div className="ag-theme-alpine" style={{ height: 520 }}>
+                  <AgGridReact<KgRow> theme="legacy" rowData={kgRows} columnDefs={kgCols} enableRtl defaultColDef={defaultColDefWithFilter} />
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

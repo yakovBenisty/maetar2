@@ -25,6 +25,8 @@ const navItems: NavItem[] = [
   { href: '/reports/income', label: 'הכנסות משרד החינוך', icon: '💰' },
   { href: '/mapping', label: 'מיפוי נושאים', icon: '🗂️' },
   { href: '/audit',   label: 'דוח בקרה',    icon: '🔍' },
+  { href: '/kindergarten-control', label: 'בקרת גני ילדים', icon: '🧸' },
+  { href: '/authority-files', label: 'קבצי רשות (גנים)', icon: '🗃️' },
   { href: '/noseme', label: 'נושאים', icon: '🏷️' },
   { href: '/mosdot', label: 'מוסדות', icon: '🏫' },
   { href: '/projects', label: 'פרויקטים (התחשבנות)', icon: '🧮', settlementOnly: true },
