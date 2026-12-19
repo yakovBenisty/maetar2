@@ -1,4 +1,5 @@
 import { MongoClient, Db } from 'mongodb';
+import { ensureIndexes } from '@/lib/db-indexes';
 
 const MONGO_URI = process.env.MONGODB_URI!;
 const DB_NAME = process.env.MONGODB_DB || 'pkuda_db';
@@ -13,5 +14,7 @@ export async function getDb(): Promise<Db> {
     await client.connect();
     globalWithMongo._mongoClient = client;
   }
-  return globalWithMongo._mongoClient.db(DB_NAME);
+  const db = globalWithMongo._mongoClient.db(DB_NAME);
+  ensureIndexes(db); // פעם אחת לתהליך, ברקע
+  return db;
 }

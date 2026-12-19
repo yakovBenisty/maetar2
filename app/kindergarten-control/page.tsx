@@ -238,7 +238,7 @@ export default function KindergartenControlPage() {
           )}
 
           {sum && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 gap-3">
               <GapCard title="1.1 פערי קליטה"
                 a={{ label: 'ילדים ברשות', value: hasItur ? sum.children.authority : null }}
                 b={{ label: 'ילדים מתוקצבים', value: sum.children.budgeted }}
@@ -248,6 +248,18 @@ export default function KindergartenControlPage() {
                 {hasItur && <p><strong className="text-[#cf222e]">{sum.children.wrong_kindergartens}</strong> גנים שגויים · <strong className="text-[#cf222e]">{sum.children.wrong_students}</strong> ילדים שגויים</p>}
                 {hasItur && report.files.mazevet && <p>{sum.children.not_in_mazevet} לא במצבת · {sum.children.other_kg_in_mazevet} רשומים במצבת בגן אחר</p>}
                 {report.errors_outside_itur > 0 && <p>{report.errors_outside_itur} שגויים נוספים שאינם תלמידים באיתור</p>}
+              </GapCard>
+
+              <GapCard title="1.2 חיוב גננות"
+                a={{ label: 'חיוב גננות נדרש', value: sum.teachers.required }}
+                b={{ label: 'חיוב גננות בפועל', value: sum.teachers.actual }}
+                gap={sum.teachers.gap}
+                note={sum.teachers.actual === null ? 'קובץ GY033 של החודש לא נמצא' : undefined}>
+                <p>נדרש = מספר הגנים {sum.teachers.required_source === 'amhi' ? 'באמח"י' : sum.teachers.required_source === 'itur' ? 'באיתור' : ''} (גננת לכל גן) · בפועל = משרות מדווחות ב-GY033 + קיזוז גננות חרדי</p>
+                {sum.teachers.rows.map(r => (
+                  <p key={r.label}>{r.label}: {fmt(r.reported)} מדווחות − {fmt(r.hova)} בגני חובה = חיוב {fmt(Math.abs(r.net))} משרות</p>
+                ))}
+                {sum.teachers.charge_amount !== null && <p>סה&quot;כ חיוב בנושא 33: {fmt(sum.teachers.charged_positions)} משרות · {Math.round(sum.teachers.charge_amount).toLocaleString('he-IL')} ₪</p>}
               </GapCard>
 
               <GapCard title="1.3 סייעת שנייה"

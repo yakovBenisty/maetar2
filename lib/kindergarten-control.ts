@@ -77,6 +77,16 @@ export interface KgReport {
     children: { authority: number; budgeted_gy003: number | null; budgeted_gy019_hova: number | null; budgeted: number | null; gap: number | null; wrong_kindergartens: number; wrong_students: number; not_in_mazevet: number; other_kg_in_mazevet: number }
     aide: { eligible: number; budgeted: number | null; gap: number | null; amhi_trom_students: number; mazevet_trom_students: number; mazevet_eligible: number }
     deviation: { entitlement: number; budgeted: number | null; gap: number | null; special_kindergartens: number }
+    /** חיוב גננות (נושא 33, GY033): נדרש = מספר הגנים, בפועל = משרות מדווחות + קיזוז חרדי */
+    teachers: {
+      required: number | null
+      required_source: 'amhi' | 'itur' | null
+      actual: number | null
+      gap: number | null
+      charged_positions: number | null
+      charge_amount: number | null
+      rows: { label: string; reported: number; hova: number; net: number; cost: number; amount: number }[]
+    }
   }
 }
 
@@ -216,6 +226,29 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
     sumMitar(db, 'MUCARIM', 'מספר_יחידות', period, { קוד_נושא: { $in: [settings.aide_topic, String(settings.aide_topic)] } }),
   ])
 
+  // חיוב גננות: שורות GY033 של החודש (חישוב = תחולה = החודש)
+  const p = monthToYYYYMM(period)
+  const gy033 = await db.collection('GY033').aggregate([
+    { $match: { $expr: { $and: [
+      { $eq: [yyyymmExprFromField('חודש_חישוב'), p] },
+      { $eq: [yyyymmExprFromField('חודש_תחולה'), p] },
+    ] } } },
+  ]).toArray()
+  const teacherRows = gy033.map(r => ({
+    label: s(r['תאור_תת_נושא']),
+    reported: n(r['מספר_משרות_מדווחות']),
+    hova: n(r['מספר_גננות_בגני_חובה']),
+    net: n(r["סה'כ_גננותעדיפות"]),
+    cost: n(r['עלות']),
+    amount: n(r['סכום_מחושב']),
+  }))
+  // "קיזוז גננות חרדי": חיוב בלי משרות מדווחות — המשרות מופיעות רק בשדה הנטו
+  const teachersActual = gy033.length === 0 ? null
+    : teacherRows.reduce((t, r) => t + r.reported + (r.reported === 0 && r.hova === 0 ? Math.abs(r.net) : 0), 0)
+  const amhiCount = kindergartens.filter(k => k.in_amhi).length
+  const iturCount = kindergartens.filter(k => k.in_itur).length
+  const teachersRequired = amhiCount > 0 ? amhiCount : iturCount > 0 ? iturCount : null
+
   const authority = students.length
   const budgeted = gy003 === null && gy019Hova === null ? null : (gy003 ?? 0) + (gy019Hova ?? 0)
   const eligible = kindergartens.filter(k => k.aide_eligible).length
@@ -257,6 +290,15 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
         budgeted: gy019Dev,
         gap: gy019Dev === null ? null : entitlement - gy019Dev,
         special_kindergartens: kindergartens.filter(k => isSpecialEd(k.sug_hinuch) && k.in_itur).length,
+      },
+      teachers: {
+        required: teachersRequired,
+        required_source: amhiCount > 0 ? 'amhi' : iturCount > 0 ? 'itur' : null,
+        actual: teachersActual,
+        gap: teachersRequired === null || teachersActual === null ? null : teachersRequired - teachersActual,
+        charged_positions: gy033.length === 0 ? null : Math.abs(teacherRows.reduce((t, r) => t + r.net, 0)),
+        charge_amount: gy033.length === 0 ? null : teacherRows.reduce((t, r) => t + r.amount, 0),
+        rows: teacherRows,
       },
     },
   }
