@@ -9,7 +9,8 @@ import {
  * בקרת גני ילדים לחודש — אותו חישוב כמו בגיליון "ניתוח מיתר תכנון":
  *  - בדיקה לכל תלמיד באיתור: קיים במצבת? באותו גן? מופיע בשגויים?
  *  - טבלה לכל גן: איתור / מצבת / אמח"י, זכאות לילדי סטייה ולסייעת שנייה.
- *  - פרמטרי הדוח: 1.1 ילדים ברשות מול מתוקצבים, 1.3 סייעת שנייה, 1.4 ילדי סטייה.
+ *  - פרמטרי הדוח: 1.1 ילדים ברשות מול מתוקצבים, 1.3 סייעת שנייה, 1.4 ילדי סטייה, 1.5 ילדי השלמה.
+ *  - סטייה והשלמה: "אמור להגיע" לכל גן, בניכוי גנים שהמשתמש סימן כלא זכאים (נשמר ב-AUTH_KG_ELIGIBILITY).
  * המתוקצבים נלקחים מקבצי המיתר של אותו חודש חישוב ואותו חודש תחולה (GY003, GY019, MUCARIM 614).
  */
 
@@ -18,6 +19,8 @@ export const SETTINGS_ID = 'kindergarten'
 export interface KgSettings {
   /** תקן ילדים בגן מיוחד: זכאות לילדי סטייה = התקן פחות מספר הילדים בגן */
   deviation_class_size: number
+  /** ילדי השלמה (חינוך רגיל): גן עם פחות מהסף הזה ולפחות מחצית ילדי 5-6 מושלם עד הסף, יחסית לחלק ילדי 5-6 */
+  completion_class_size: number
   /** סף משובצים בגילאי 3-4 (אמח"י) לזכאות לסייעת שנייה */
   aide_threshold: number
   /** קוד הנושא של סייעת שנייה בקובץ המוכרים */
@@ -28,7 +31,7 @@ export interface KgSettings {
 }
 
 export const DEFAULT_SETTINGS: KgSettings = {
-  deviation_class_size: 31, aide_threshold: 30, aide_topic: 614,
+  deviation_class_size: 31, completion_class_size: 28, aide_threshold: 30, aide_topic: 614,
   authority_code: DEFAULT_AUTHORITY.code, authority_name: DEFAULT_AUTHORITY.name,
 }
 
@@ -79,6 +82,41 @@ export interface ExcludedKg {
   owner_name: string
 }
 
+export type EligibilityKind = 'deviation' | 'completion'
+export const ELIGIBILITY_KINDS: EligibilityKind[] = ['deviation', 'completion']
+export const ELIGIBILITY_COLLECTION = 'AUTH_KG_ELIGIBILITY'
+
+/** סימון זכאות ידני לגן — תקף לכל החודשים עד שמשנים אותו */
+export interface EligibilityMark { eligible: boolean; note: string; updated_by: string; updated_at: string }
+
+export interface EntitlementRow {
+  mosad_code: string
+  mosad_name: string
+  sug_hinuch: string
+  /** סטייה: ילדים באיתור · השלמה: משובצים באמח"י (3-4 ו-5-6) */
+  children: number
+  /** השלמה: משובצים 5-6 באמח"י */
+  hova: number | null
+  /** השלמה: חלק ילדי 5-6 בגן */
+  share: number | null
+  /** כמה אמור להגיע לגן לפי החישוב */
+  expected: number
+  eligible: boolean
+  mark: EligibilityMark | null
+}
+
+export interface EntitlementCheck {
+  rows: EntitlementRow[]
+  /** סך "אמור להגיע" בגנים הזכאים */
+  expected: number
+  /** מה היה מגיע לגנים שסומנו לא זכאים — לא נספר בפער */
+  excluded_expected: number
+  excluded_count: number
+  /** מה התקבל בקובץ המיתר של החודש */
+  received: number | null
+  gap: number | null
+}
+
 export interface KgReport {
   period: string
   school_year_start: number
@@ -104,8 +142,9 @@ export interface KgReport {
   }
   /** שגויים שאינם תלמידים באיתור (לא נכנסים לספירת השגויים של הרשות) */
   errors_outside_itur: number
+  checks: { deviation: EntitlementCheck; completion: EntitlementCheck }
   summary: {
-    children: { authority: number; budgeted_gy003: number | null; budgeted_gy019_hova: number | null; budgeted: number | null; gap: number | null; wrong_kindergartens: number; wrong_students: number; not_in_mazevet: number; other_kg_in_mazevet: number }
+    children: { authority: number; budgeted_gy003: number | null; completion: number | null; budgeted_gy019_hova: number | null; budgeted: number | null; gap: number | null; wrong_kindergartens: number; wrong_students: number; not_in_mazevet: number; other_kg_in_mazevet: number }
     aide: { eligible: number; budgeted: number | null; gap: number | null; amhi_trom_students: number; mazevet_trom_students: number; mazevet_eligible: number }
     deviation: { entitlement: number; budgeted: number | null; gap: number | null; special_kindergartens: number }
     /** חיוב גננות (נושא 33, GY033): נדרש = מספר הגנים, בפועל = משרות מדווחות + קיזוז חרדי */
@@ -144,10 +183,53 @@ export async function loadSettings(db: Db): Promise<KgSettings> {
   if (!doc) return { ...DEFAULT_SETTINGS }
   return {
     deviation_class_size: n(doc.deviation_class_size) || DEFAULT_SETTINGS.deviation_class_size,
+    completion_class_size: n(doc.completion_class_size) || DEFAULT_SETTINGS.completion_class_size,
     aide_threshold: n(doc.aide_threshold) || DEFAULT_SETTINGS.aide_threshold,
     aide_topic: n(doc.aide_topic) || DEFAULT_SETTINGS.aide_topic,
     authority_code: s(doc.authority_code) || DEFAULT_SETTINGS.authority_code,
     authority_name: s(doc.authority_name) || DEFAULT_SETTINGS.authority_name,
+  }
+}
+
+const round = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d
+
+async function loadMarks(db: Db): Promise<Map<string, EligibilityMark>> {
+  const docs = await db.collection(ELIGIBILITY_COLLECTION).find({}).toArray()
+  return new Map(docs.map(d => [`${s(d.kind)}:${s(d.mosad_code)}`, {
+    eligible: d.eligible !== false,
+    note: s(d.note),
+    updated_by: s(d.updated_by),
+    updated_at: d.updated_at instanceof Date ? d.updated_at.toISOString() : s(d.updated_at),
+  }]))
+}
+
+export async function saveEligibility(db: Db, kind: EligibilityKind, mosadCode: string, eligible: boolean, note: string, email: string) {
+  await db.collection(ELIGIBILITY_COLLECTION).updateOne(
+    { _id: `${kind}:${mosadCode}` as unknown as never },
+    { $set: { kind, mosad_code: mosadCode, eligible, note, updated_by: email, updated_at: new Date() } },
+    { upsert: true },
+  )
+}
+
+function buildCheck(
+  kind: EligibilityKind,
+  base: Omit<EntitlementRow, 'eligible' | 'mark'>[],
+  marks: Map<string, EligibilityMark>,
+  received: number | null,
+): EntitlementCheck {
+  const rows: EntitlementRow[] = base.map(r => {
+    const mark = marks.get(`${kind}:${r.mosad_code}`) ?? null
+    return { ...r, eligible: mark ? mark.eligible : true, mark }
+  }).sort((a, b) => b.expected - a.expected || a.mosad_name.localeCompare(b.mosad_name, 'he'))
+  const expected = round(rows.filter(r => r.eligible).reduce((t, r) => t + r.expected, 0), 1)
+  const excluded = rows.filter(r => !r.eligible)
+  return {
+    rows,
+    expected,
+    excluded_expected: round(excluded.reduce((t, r) => t + r.expected, 0), 1),
+    excluded_count: excluded.length,
+    received,
+    gap: received === null ? null : round(expected - received, 1),
   }
 }
 
@@ -289,8 +371,12 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
   const kindergartens = [...kg.values()].sort((a, b) => a.mosad_name.localeCompare(b.mosad_name, 'he'))
 
   // ── מתוקצבים מקבצי המיתר ─────────────────────────────────────────────────
-  const [gy003, gy019Hova, gy019Dev, aideUnits] = await Promise.all([
-    sumMitar(db, 'GY003', 'מספר_ילדים', period),
+  // "ילדי השלמה" ב-GY003 הם תוספת תקציבית לגנים קטנים (אוגדן התקצוב), לא ילדים רשומים —
+  // לכן לא נספרים ב"ילדים מתוקצבים" ומוצגים בנפרד.
+  const COMPLETION = /השלמה/
+  const [gy003, gy003Completion, gy019Hova, gy019Dev, aideUnits] = await Promise.all([
+    sumMitar(db, 'GY003', 'מספר_ילדים', period, { תאור_תת_נושא: { $not: COMPLETION } }),
+    sumMitar(db, 'GY003', 'מספר_ילדים', period, { תאור_תת_נושא: COMPLETION }),
     sumMitar(db, 'GY019', 'מספר_ילדי_חובה', period),
     sumMitar(db, 'GY019', 'ילדי_סטיה', period),
     sumMitar(db, 'MUCARIM', 'מספר_יחידות', period, { קוד_נושא: { $in: [settings.aide_topic, String(settings.aide_topic)] } }),
@@ -320,12 +406,34 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
   const teachersRequired = amhiCount > 0 ? amhiCount : iturCount > 0 ? iturCount : null
 
   const authority = students.length
+  const completion = gy003 === null && gy003Completion === null ? null : gy003Completion ?? 0
   const budgeted = gy003 === null && gy019Hova === null ? null : (gy003 ?? 0) + (gy019Hova ?? 0)
   const eligible = kindergartens.filter(k => k.aide_eligible).length
   // סייעת שנייה: חודש בלי שורות לנושא בקובץ המוכרים נחשב 0 מתוקצבים — אם קובץ המוכרים של החודש נטען.
   const mucarimLoaded = aideUnits !== null || (await sumMitar(db, 'MUCARIM', 'מספר_יחידות', period)) !== null
   const aideBudgeted = aideUnits ?? (mucarimLoaded ? 0 : null)
-  const entitlement = kindergartens.reduce((t, k) => t + k.deviation_entitlement, 0)
+  // ── ילדי סטייה וילדי השלמה: לכל גן, בניכוי גנים שסומנו לא זכאים ──────────
+  const marks = await loadMarks(db)
+  const deviationCheck = buildCheck('deviation',
+    kindergartens.filter(k => isSpecialEd(k.sug_hinuch) && k.in_itur).map(k => ({
+      mosad_code: k.mosad_code, mosad_name: k.mosad_name, sug_hinuch: k.sug_hinuch,
+      children: k.itur_total, hova: null, share: null, expected: k.deviation_entitlement,
+    })), marks, gy019Dev)
+  // השלמה (הערכה לפי אוגדן התקצוב): גן רגיל עם פחות מ-X משובצים באמח"י ולפחות מחציתם בגילאי 5-6
+  // מושלם עד X, באופן יחסי לחלק ילדי 5-6. האוגדן לא מפרט נוסחה לגן — הסימון הידני משלים את מה שאושר בפועל.
+  const cs = settings.completion_class_size
+  const completionCheck = buildCheck('completion',
+    kindergartens.flatMap(k => {
+      if (!k.in_amhi || isSpecialEd(k.sug_hinuch) || k.amhi_34 === null || k.amhi_56 === null) return []
+      const total = k.amhi_34 + k.amhi_56
+      if (total === 0 || total >= cs || k.amhi_56 / total < 0.5) return []
+      const share = k.amhi_56 / total
+      return [{
+        mosad_code: k.mosad_code, mosad_name: k.mosad_name, sug_hinuch: k.sug_hinuch,
+        children: total, hova: k.amhi_56, share: round(share, 4), expected: round((cs - total) * share, 2),
+      }]
+    }), marks, completion)
+  const entitlement = deviationCheck.expected
 
   return {
     period,
@@ -335,6 +443,7 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
     students,
     kindergartens,
     errors_outside_itur: errorsOutsideItur,
+    checks: { deviation: deviationCheck, completion: completionCheck },
     scope: {
       authority_code: auth.code,
       authority_name: auth.name,
@@ -350,6 +459,7 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
       children: {
         authority,
         budgeted_gy003: gy003,
+        completion,
         budgeted_gy019_hova: gy019Hova,
         budgeted,
         gap: budgeted === null ? null : authority - budgeted,
@@ -369,7 +479,7 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
       deviation: {
         entitlement,
         budgeted: gy019Dev,
-        gap: gy019Dev === null ? null : entitlement - gy019Dev,
+        gap: deviationCheck.gap,
         special_kindergartens: kindergartens.filter(k => isSpecialEd(k.sug_hinuch) && k.in_itur).length,
       },
       teachers: {

@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// הגדרות החישוב: תקן גן מיוחד (ילדי סטייה), סף לסייעת שנייה, קוד נושא סייעת שנייה, מוטב הרשות.
+// הגדרות החישוב: תקן גן מיוחד (ילדי סטייה), סף ילדי השלמה, סף לסייעת שנייה, קוד נושא סייעת שנייה, מוטב הרשות.
 export async function PUT(req: NextRequest) {
   const session = await auth()
   const email = session?.user?.email
@@ -34,6 +34,7 @@ export async function PUT(req: NextRequest) {
   }
   const next: KgSettings = {
     deviation_class_size: int(body?.deviation_class_size, 1, 100, current.deviation_class_size),
+    completion_class_size: int(body?.completion_class_size, 1, 100, current.completion_class_size),
     aide_threshold: int(body?.aide_threshold, 1, 100, current.aide_threshold),
     aide_topic: int(body?.aide_topic, 1, 99999, current.aide_topic),
     authority_code: /^\d{4,10}$/.test(String(body?.authority_code ?? '').trim()) ? String(body!.authority_code).trim() : current.authority_code,

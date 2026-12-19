@@ -14,7 +14,13 @@ interface NavItem {
   managerOnly?: boolean;
 }
 
-const navItems: NavItem[] = [
+interface NavGroup {
+  group: string;
+  icon: string;
+  items: NavItem[];
+}
+
+const navItems: (NavItem | NavGroup)[] = [
   { href: '/', label: 'דשבורד', icon: '📊' },
   { href: '/upload', label: 'העלאת קבצים', icon: '📁' },
   { href: '/mitar-sync', label: 'סנכרון מית"ר', icon: '🔄' },
@@ -24,9 +30,15 @@ const navItems: NavItem[] = [
   { href: '/reports', label: 'דוח PIVOT', icon: '📈' },
   { href: '/reports/income', label: 'הכנסות משרד החינוך', icon: '💰' },
   { href: '/mapping', label: 'מיפוי נושאים', icon: '🗂️' },
-  { href: '/audit',   label: 'דוח בקרה',    icon: '🔍' },
-  { href: '/kindergarten-control', label: 'בקרת גני ילדים', icon: '🧸' },
-  { href: '/authority-files', label: 'קבצי רשות (גנים)', icon: '🗃️' },
+  {
+    group: 'ניתוח נתוני מיתר',
+    icon: '🔬',
+    items: [
+      { href: '/audit', label: 'דוח בקרה', icon: '🔍' },
+      { href: '/kindergarten-control', label: 'בקרת גני ילדים', icon: '🧸' },
+      { href: '/authority-files', label: 'קבצי רשות (גנים)', icon: '🗃️' },
+    ],
+  },
   { href: '/noseme', label: 'נושאים', icon: '🏷️' },
   { href: '/mosdot', label: 'מוסדות', icon: '🏫' },
   { href: '/projects', label: 'פרויקטים (התחשבנות)', icon: '🧮', settlementOnly: true },
@@ -65,12 +77,44 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
       .catch(() => setDbStatus({ connected: false }));
   }, []);
 
-  const visibleItems = navItems.filter((item) => {
+  const canSee = (item: NavItem) => {
     if (item.adminOnly && !isAdmin) return false;
     if (item.settlementOnly && !hasSettlementAccess) return false;
     if (item.managerOnly && !isSettlementManager) return false;
     return true;
-  });
+  };
+  const visibleItems = navItems
+    .map((e) => ('group' in e ? { ...e, items: e.items.filter(canSee) } : e))
+    .filter((e) => ('group' in e ? e.items.length > 0 : canSee(e)));
+
+  // קבוצה פתוחה כשאחד הדפים שלה פעיל; אפשר לפתוח ולסגור ידנית
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const isGroupOpen = (g: NavGroup) =>
+    openGroups[g.group] ?? g.items.some((i) => pathname === i.href);
+
+  const renderLink = (item: NavItem, nested = false) => {
+    const isActive = pathname === item.href;
+    return (
+      <li key={item.href}>
+        <Link
+          href={item.href}
+          onClick={onClose}
+          className={`
+            flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors
+            ${nested ? 'mr-4' : ''}
+            ${
+              isActive
+                ? 'bg-[#ddf4ff] text-[#0969da] border border-[#0969da]'
+                : 'text-[#636c76] hover:bg-[#f0f3f6] hover:text-[#1f2328]'
+            }
+          `}
+        >
+          <span className="text-base">{item.icon}</span>
+          <span>{item.label}</span>
+        </Link>
+      </li>
+    );
+  };
 
   return (
     <>
@@ -108,25 +152,22 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto py-4">
           <ul className="space-y-1 px-2">
-            {visibleItems.map((item) => {
-              const isActive = pathname === item.href;
+            {visibleItems.map((entry) => {
+              if (!('group' in entry)) return renderLink(entry);
+              const open = isGroupOpen(entry);
               return (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    onClick={onClose}
-                    className={`
-                      flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors
-                      ${
-                        isActive
-                          ? 'bg-[#ddf4ff] text-[#0969da] border border-[#0969da]'
-                          : 'text-[#636c76] hover:bg-[#f0f3f6] hover:text-[#1f2328]'
-                      }
-                    `}
+                <li key={entry.group}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenGroups((o) => ({ ...o, [entry.group]: !open }))}
+                    aria-expanded={open}
+                    className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-[#1f2328] font-medium hover:bg-[#f0f3f6] transition-colors"
                   >
-                    <span className="text-base">{item.icon}</span>
-                    <span>{item.label}</span>
-                  </Link>
+                    <span className="text-base">{entry.icon}</span>
+                    <span className="flex-1 text-right">{entry.group}</span>
+                    <span className="text-xs text-[#636c76]">{open ? '▾' : '◂'}</span>
+                  </button>
+                  {open && <ul className="space-y-1 mt-1">{entry.items.map((i) => renderLink(i, true))}</ul>}
                 </li>
               );
             })}
