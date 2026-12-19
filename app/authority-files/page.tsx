@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkBook } from 'xlsx'
 import {
   FILE_TYPES, FILE_TYPE_ORDER, cellText, detectHeaderRow, suggestMapping, detectDateOrder, parseDate,
-  isTextFile, decodeText, ENCODING_LABELS,
+  isTextFile, decodeText, ENCODING_LABELS, matchesAuthority, normCode, type Authority,
   type AuthFileType, type RowFilter, type SavedMapping, type EncodingChoice, type TextEncoding,
 } from '@/lib/authority-files'
 
@@ -56,6 +56,9 @@ export default function AuthorityFilesPage() {
   const [period, setPeriod] = useState(currentPeriod())
   const [metas, setMetas] = useState<FileMeta[]>([])
   const [saved, setSaved] = useState<SavedMapping[]>([])
+  const [authority, setAuthority] = useState<Authority | null>(null)
+  const [authKgs, setAuthKgs] = useState<Set<string> | null>(null)
+  const [amhiCodes, setAmhiCodes] = useState<Set<string>>(new Set())
   const [type, setType] = useState<AuthFileType>('itur')
   const [parsed, setParsed] = useState<ParsedFile | null>(null)
   const [mapping, setMapping] = useState<Record<string, string>>({})
@@ -68,7 +71,12 @@ export default function AuthorityFilesPage() {
 
   const loadStatus = useCallback(async () => {
     const d = await fetch(`/api/authority-files?period=${period}`, { cache: 'no-store' }).then(r => r.json()).catch(() => null)
-    if (d?.ok) { setMetas(d.files ?? []); setSaved(d.mappings ?? []) }
+    if (d?.ok) {
+      setMetas(d.files ?? []); setSaved(d.mappings ?? [])
+      setAuthority(d.authority ?? null)
+      setAuthKgs(Array.isArray(d.authorityKindergartens) ? new Set<string>(d.authorityKindergartens) : null)
+      setAmhiCodes(new Set<string>(d.amhiCodes ?? []))
+    }
   }, [period])
 
   useEffect(() => { loadStatus() }, [loadStatus])
@@ -188,6 +196,30 @@ export default function AuthorityFilesPage() {
     if (f?.kind === 'date') return parseDate(v, dateOrders[key] ?? 'dmy')
     return cellText(v)
   }, [mapping, colIndex, def, dateOrders])
+
+  // שיוך למוטב הרשות (מידע בלבד — הסינון נעשה בחישוב, כדי שאפשר יהיה לדווח על סמלים חסרים)
+  const authorityStats = useMemo(() => {
+    if (!authority || !table) return null
+    if (type === 'amhi') {
+      if (!mapping.mutav_code && !mapping.mutav_name) return { kind: 'amhi-unmapped' as const }
+      const mine = filteredRows.filter(r => matchesAuthority(
+        mapping.mutav_code ? r[colIndex(mapping.mutav_code)] : '', mapping.mutav_name ? r[colIndex(mapping.mutav_name)] : '', authority) === true).length
+      return { kind: 'amhi' as const, mine, total: filteredRows.length }
+    }
+    if (!mapping.mosad_code) return null
+    if (!authKgs) return { kind: 'no-amhi' as const }
+    const counts = new Map<string, { inAuth: boolean; inAmhi: boolean; n: number; name: string }>()
+    const ci = colIndex(mapping.mosad_code), ni = mapping.mosad_name ? colIndex(mapping.mosad_name) : -1
+    for (const r of filteredRows) {
+      const code = normCode(r[ci])
+      const c = counts.get(code) ?? { inAuth: authKgs.has(code), inAmhi: amhiCodes.has(code), n: 0, name: ni >= 0 ? cellText(r[ni]) : '' }
+      c.n++
+      counts.set(code, c)
+    }
+    const mine = [...counts.values()].filter(c => c.inAuth).reduce((t, c) => t + c.n, 0)
+    const notInAmhi = [...counts.entries()].filter(([, c]) => !c.inAmhi).map(([code, c]) => ({ code, ...c }))
+    return { kind: 'rows' as const, mine, total: filteredRows.length, notInAmhi }
+  }, [authority, table, type, mapping, filteredRows, colIndex, authKgs, amhiCodes])
 
   const missingRequired = def.fields.filter(f => f.required && !mapping[f.key])
   const incompleteRows = useMemo(
@@ -371,6 +403,27 @@ export default function AuthorityFilesPage() {
                 </tbody>
               </table>
             </div>
+
+            {authority && authorityStats && (
+              <div className={`rounded-lg px-3 py-2 text-xs border ${authorityStats.kind === 'amhi-unmapped' || authorityStats.kind === 'no-amhi' ? 'bg-[#fff8c5] border-[#d4a72c] text-[#7d4e00]' : 'bg-[#ddf4ff] border-[#54aeff] text-[#0550ae]'}`}>
+                <span className="font-semibold">מוטב הרשות: {authority.code} {authority.name}. </span>
+                {authorityStats.kind === 'amhi-unmapped' && <>מפה את עמודת &quot;סמל מוטב&quot; — לפיה נקבעים גני הרשות לכל הקבצים.</>}
+                {authorityStats.kind === 'amhi' && <>{authorityStats.mine.toLocaleString()} מתוך {authorityStats.total.toLocaleString()} שורות שייכות למוטב. כל השורות נשמרות; החישוב כולל רק את גני המוטב.</>}
+                {authorityStats.kind === 'no-amhi' && <>אמח&quot;י של החודש עוד לא נטען (או בלי סמל מוטב) — אחרי טעינתו החישוב יסנן לגני המוטב.</>}
+                {authorityStats.kind === 'rows' && (
+                  <>
+                    {authorityStats.mine.toLocaleString()} מתוך {authorityStats.total.toLocaleString()} שורות בגני המוטב לפי אמח&quot;י; השאר יוצאו מהחישוב.
+                    {authorityStats.notInAmhi.length > 0 && (
+                      <span className="block mt-1 text-[#9a6700]">
+                        {authorityStats.notInAmhi.length} סמלים לא מופיעים באמח&quot;י (יופיעו בהערה בדוח):{' '}
+                        {authorityStats.notInAmhi.slice(0, 12).map(x => `${x.code}${x.name ? ` ${x.name}` : ''} (${x.n})`).join(' · ')}
+                        {authorityStats.notInAmhi.length > 12 ? ' …' : ''}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             <FiltersEditor headers={table.headers} rows={table.rows} filters={filters} onChange={setFilters} colIndex={colIndex} />
 

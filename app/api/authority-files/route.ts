@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { getDb } from '@/lib/mongo'
 import {
-  FILE_TYPES, FILE_TYPE_ORDER, normCode, toNumber, cellText,
+  FILE_TYPES, FILE_TYPE_ORDER, normCode, toNumber, cellText, matchesAuthority,
   type AuthFileType, type RowFilter,
 } from '@/lib/authority-files'
+import { loadSettings } from '@/lib/kindergarten-control'
 
 // קבצי רשות לבקרת גני ילדים. הקובץ עצמו נקרא בדפדפן; לכאן מגיעות רק השורות אחרי מיפוי וסינון,
 // ורק עם השדות שהוגדרו ב-FILE_TYPES. טעינה חוזרת של אותו סוג קובץ לאותו חודש מחליפה את הקודמת.
@@ -31,11 +32,26 @@ export async function GET(req: NextRequest) {
     db.collection(MAPPINGS).find({}, { projection: { _id: 0 } }).toArray(),
     db.collection(META).distinct('period'),
   ])
+  // מוטב הרשות וגני המוטב לפי אמח"י של החודש — כדי להראות בטעינה אילו שורות שייכות לרשות
+  const settings = await loadSettings(db)
+  const authority = { code: settings.authority_code, name: settings.authority_name }
+  let authorityKindergartens: string[] | null = null
+  let amhiCodes: string[] = []
+  if (PERIOD_RE.test(period)) {
+    const amhi = await db.collection(FILE_TYPES.amhi.collection)
+      .find({ period }, { projection: { _id: 0, mosad_code: 1, mutav_code: 1, mutav_name: 1 } }).toArray()
+    amhiCodes = amhi.map(r => String(r.mosad_code))
+    if (amhi.some(r => matchesAuthority(r.mutav_code, r.mutav_name, authority) !== null))
+      authorityKindergartens = amhi.filter(r => matchesAuthority(r.mutav_code, r.mutav_name, authority) === true).map(r => String(r.mosad_code))
+  }
   return NextResponse.json({
     ok: true,
     files: metas,
     mappings,
     periods: (periods as string[]).sort().reverse(),
+    authority,
+    authorityKindergartens,
+    amhiCodes,
   })
 }
 

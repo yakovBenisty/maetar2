@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// הגדרות החישוב: תקן גן מיוחד (ילדי סטייה), סף לסייעת שנייה, קוד נושא סייעת שנייה.
+// הגדרות החישוב: תקן גן מיוחד (ילדי סטייה), סף לסייעת שנייה, קוד נושא סייעת שנייה, מוטב הרשות.
 export async function PUT(req: NextRequest) {
   const session = await auth()
   const email = session?.user?.email
@@ -36,6 +36,8 @@ export async function PUT(req: NextRequest) {
     deviation_class_size: int(body?.deviation_class_size, 1, 100, current.deviation_class_size),
     aide_threshold: int(body?.aide_threshold, 1, 100, current.aide_threshold),
     aide_topic: int(body?.aide_topic, 1, 99999, current.aide_topic),
+    authority_code: /^\d{4,10}$/.test(String(body?.authority_code ?? '').trim()) ? String(body!.authority_code).trim() : current.authority_code,
+    authority_name: String(body?.authority_name ?? '').trim().slice(0, 100) || current.authority_name,
   }
   await db.collection('AUTH_SETTINGS').updateOne(
     { _id: SETTINGS_ID as unknown as never },

@@ -1,7 +1,8 @@
 import type { Db } from 'mongodb'
 import { yyyymmExprFromField, monthToYYYYMM } from '@/lib/report-date-utils'
 import {
-  FILE_TYPES, ageGroup, isSpecialEd, mazevetLevel, schoolYearStart, type AgeGroup,
+  FILE_TYPES, ageGroup, isSpecialEd, mazevetLevel, schoolYearStart, matchesAuthority, DEFAULT_AUTHORITY,
+  type AgeGroup,
 } from '@/lib/authority-files'
 
 /**
@@ -21,9 +22,15 @@ export interface KgSettings {
   aide_threshold: number
   /** קוד הנושא של סייעת שנייה בקובץ המוכרים */
   aide_topic: number
+  /** מוטב הרשות: רק גני המוטב (לפי אמח"י) ותלמידיהם נכנסים לחישוב */
+  authority_code: string
+  authority_name: string
 }
 
-export const DEFAULT_SETTINGS: KgSettings = { deviation_class_size: 31, aide_threshold: 30, aide_topic: 614 }
+export const DEFAULT_SETTINGS: KgSettings = {
+  deviation_class_size: 31, aide_threshold: 30, aide_topic: 614,
+  authority_code: DEFAULT_AUTHORITY.code, authority_name: DEFAULT_AUTHORITY.name,
+}
 
 export interface StudentCheck {
   student_id: string
@@ -64,6 +71,14 @@ export interface KgRow {
   in_amhi: boolean
 }
 
+export interface ExcludedKg {
+  mosad_code: string
+  mosad_name: string
+  students: number
+  owner_code: string
+  owner_name: string
+}
+
 export interface KgReport {
   period: string
   school_year_start: number
@@ -71,6 +86,22 @@ export interface KgReport {
   files: Record<string, { rows: number; filename: string; uploaded_at: string } | null>
   students: StudentCheck[]
   kindergartens: KgRow[]
+  /** סינון לפי מוטב הרשות: כמה שורות נטענו וכמה נשארו בחישוב */
+  scope: {
+    authority_code: string
+    authority_name: string
+    /** האם בקובץ אמח"י יש סמל/שם מוטב — בלעדיו אי אפשר לסנן */
+    amhi_has_mutav: boolean
+    amhi_total: number; amhi_kept: number
+    itur_total: number; itur_kept: number
+    shguim_total: number; shguim_kept: number
+    /** גנים של המוטב לפי אמח"י */
+    authority_kindergartens: number
+    /** סמלים באיתור שאינם בקובץ אמח"י כלל — הוצאו מהחישוב */
+    not_in_amhi: ExcludedKg[]
+    /** סמלים באיתור שבאמח"י משויכים למוטב אחר — הוצאו מהחישוב */
+    other_owner: ExcludedKg[]
+  }
   /** שגויים שאינם תלמידים באיתור (לא נכנסים לספירת השגויים של הרשות) */
   errors_outside_itur: number
   summary: {
@@ -110,20 +141,59 @@ async function sumMitar(db: Db, collection: string, field: string, period: strin
 
 export async function loadSettings(db: Db): Promise<KgSettings> {
   const doc = await db.collection('AUTH_SETTINGS').findOne({ _id: SETTINGS_ID as unknown as never })
-  return { ...DEFAULT_SETTINGS, ...(doc ? { deviation_class_size: n(doc.deviation_class_size) || 31, aide_threshold: n(doc.aide_threshold) || 30, aide_topic: n(doc.aide_topic) || 614 } : {}) }
+  if (!doc) return { ...DEFAULT_SETTINGS }
+  return {
+    deviation_class_size: n(doc.deviation_class_size) || DEFAULT_SETTINGS.deviation_class_size,
+    aide_threshold: n(doc.aide_threshold) || DEFAULT_SETTINGS.aide_threshold,
+    aide_topic: n(doc.aide_topic) || DEFAULT_SETTINGS.aide_topic,
+    authority_code: s(doc.authority_code) || DEFAULT_SETTINGS.authority_code,
+    authority_name: s(doc.authority_name) || DEFAULT_SETTINGS.authority_name,
+  }
 }
 
 export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
   const settings = await loadSettings(db)
   const sy = schoolYearStart(period)
 
-  const [itur, mazevet, amhi, shguim, metas] = await Promise.all([
+  const [iturAll, mazevet, amhiAll, shguimAll, metas] = await Promise.all([
     db.collection(FILE_TYPES.itur.collection).find({ period }).toArray(),
     db.collection(FILE_TYPES.mazevet.collection).find({ period }).toArray(),
     db.collection(FILE_TYPES.amhi.collection).find({ period }).toArray(),
     db.collection(FILE_TYPES.shguim.collection).find({ period }).toArray(),
     db.collection('AUTH_FILES').find({ period }).toArray(),
   ])
+
+  // ── סינון למוטב הרשות ──────────────────────────────────────────────────
+  // אמח"י: לפי סמל/שם המוטב בשורה. איתור ושגויים: רק תלמידים בגני המוטב (לפי אמח"י של החודש).
+  // מצבת נשארת מלאה לחיפוש (תלמיד של הרשות יכול להופיע במצבת בגן אחר); הספירה לגן מוגבלת לגני המוטב.
+  const auth = { code: settings.authority_code, name: settings.authority_name }
+  const amhiHasMutav = amhiAll.some(r => matchesAuthority(r.mutav_code, r.mutav_name, auth) !== null)
+  const amhi = amhiHasMutav ? amhiAll.filter(r => matchesAuthority(r.mutav_code, r.mutav_name, auth) === true) : amhiAll
+  const authKgs = amhiHasMutav && amhi.length > 0 ? new Set(amhi.map(r => s(r.mosad_code))) : null
+  const itur = authKgs ? iturAll.filter(r => authKgs.has(s(r.mosad_code))) : iturAll
+
+  // סמלים באיתור שהוצאו מהחישוב — לדוח (שם הגן מהאיתור, ואם אין — מאמח"י)
+  const amhiAllByMosad = new Map(amhiAll.map(r => [s(r.mosad_code), r]))
+  const excludedMap = new Map<string, ExcludedKg & { inAmhi: boolean }>()
+  if (authKgs) {
+    for (const r of iturAll) {
+      const code = s(r.mosad_code)
+      if (authKgs.has(code)) continue
+      const a = amhiAllByMosad.get(code)
+      const e = excludedMap.get(code) ?? {
+        mosad_code: code, mosad_name: s(r.mosad_name) || s(a?.mosad_name), students: 0,
+        owner_code: s(a?.mutav_code), owner_name: s(a?.mutav_name), inAmhi: !!a,
+      }
+      if (!e.mosad_name) e.mosad_name = s(r.mosad_name)
+      e.students++
+      excludedMap.set(code, e)
+    }
+  }
+  const byStudents = (x: ExcludedKg, y: ExcludedKg) => y.students - x.students || x.mosad_code.localeCompare(y.mosad_code)
+  const strip = ({ inAmhi: _inAmhi, ...rest }: ExcludedKg & { inAmhi: boolean }): ExcludedKg => rest
+  const notInAmhi = [...excludedMap.values()].filter(e => !e.inAmhi).map(strip).sort(byStudents)
+  const otherOwner = [...excludedMap.values()].filter(e => e.inAmhi).map(strip).sort(byStudents)
+  const shguim = authKgs ? shguimAll.filter(r => authKgs.has(s(r.mosad_code))) : shguimAll
 
   const files: KgReport['files'] = { itur: null, mazevet: null, amhi: null, shguim: null }
   for (const m of metas) files[s(m.type)] = { rows: n(m.rows), filename: s(m.filename), uploaded_at: m.uploaded_at instanceof Date ? m.uploaded_at.toISOString() : s(m.uploaded_at) }
@@ -265,6 +335,17 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
     students,
     kindergartens,
     errors_outside_itur: errorsOutsideItur,
+    scope: {
+      authority_code: auth.code,
+      authority_name: auth.name,
+      amhi_has_mutav: amhiHasMutav,
+      amhi_total: amhiAll.length, amhi_kept: amhi.length,
+      itur_total: iturAll.length, itur_kept: itur.length,
+      shguim_total: shguimAll.length, shguim_kept: shguim.length,
+      authority_kindergartens: authKgs ? authKgs.size : 0,
+      not_in_amhi: notInAmhi,
+      other_owner: otherOwner,
+    },
     summary: {
       children: {
         authority,

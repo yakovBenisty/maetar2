@@ -6,7 +6,7 @@ import { ModuleRegistry, AllCommunityModule, type ColDef } from 'ag-grid-communi
 import 'ag-grid-community/styles/ag-grid.css'
 import 'ag-grid-community/styles/ag-theme-alpine.css'
 import { defaultColDefWithFilter } from '@/app/components/gridDefaults'
-import type { KgReport, KgRow, StudentCheck, KgSettings } from '@/lib/kindergarten-control'
+import type { KgReport, KgRow, StudentCheck, KgSettings, ExcludedKg } from '@/lib/kindergarten-control'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -51,6 +51,73 @@ function GapCard({ title, a, b, gap, note, children }: {
         <div className="px-4 py-2.5 border-t border-[#d1d9e0] text-xs text-[#636c76] flex flex-col gap-1">
           {note && <p className="text-[#9a6700]">{note}</p>}
           {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── הערת סינון לפי מוטב הרשות ────────────────────────────────────────────────
+
+function ExcludedTable({ rows, showOwner }: { rows: ExcludedKg[]; showOwner: boolean }) {
+  return (
+    <table className="text-xs border-collapse mt-1">
+      <thead><tr className="text-[#636c76]">
+        <th className="px-2 py-1 text-right border-b border-[#d4a72c]">סמל</th>
+        <th className="px-2 py-1 text-right border-b border-[#d4a72c]">שם</th>
+        <th className="px-2 py-1 text-right border-b border-[#d4a72c]">תלמידים באיתור</th>
+        {showOwner && <th className="px-2 py-1 text-right border-b border-[#d4a72c]">מוטב באמח&quot;י</th>}
+      </tr></thead>
+      <tbody>
+        {rows.map(e => (
+          <tr key={e.mosad_code}>
+            <td className="px-2 py-0.5 font-mono">{e.mosad_code}</td>
+            <td className="px-2 py-0.5">{e.mosad_name || '—'}</td>
+            <td className="px-2 py-0.5">{e.students.toLocaleString()}</td>
+            {showOwner && <td className="px-2 py-0.5">{[e.owner_code, e.owner_name].filter(Boolean).join(' ') || '—'}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+function ScopeNotice({ scope, hasAmhi }: { scope: KgReport['scope']; hasAmhi: boolean }) {
+  const who = `${scope.authority_code} ${scope.authority_name}`
+  if (!hasAmhi) return null
+  if (!scope.amhi_has_mutav) {
+    return (
+      <div className="bg-[#ffebe9] border border-[#cf222e] rounded-xl px-4 py-3 text-sm text-[#cf222e]">
+        בקובץ אמח&quot;י שנטען לא מופה &quot;סמל מוטב&quot;, ולכן אי אפשר לזהות את גני המוטב {who} — כל הגנים והתלמידים נכנסו לחישוב.
+        טען את אמח&quot;י מחדש ומפה את עמודת &quot;סמל מוטב בגנים&quot;. <a href="/authority-files" className="underline">לטעינה</a>
+      </div>
+    )
+  }
+  const excludedStudents = [...scope.not_in_amhi, ...scope.other_owner].reduce((t, e) => t + e.students, 0)
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="bg-[#ddf4ff] border border-[#54aeff] rounded-xl px-4 py-2.5 text-sm text-[#0550ae]">
+        החישוב כולל רק את {scope.authority_kindergartens} גני המוטב <strong>{who}</strong> לפי אמח&quot;י
+        (מתוך {scope.amhi_total.toLocaleString()} שורות בקובץ). איתור: {scope.itur_kept.toLocaleString()} מתוך {scope.itur_total.toLocaleString()} תלמידים
+        {scope.shguim_total > 0 && <> · שגויים: {scope.shguim_kept.toLocaleString()} מתוך {scope.shguim_total.toLocaleString()}</>}.
+      </div>
+      {(scope.not_in_amhi.length > 0 || scope.other_owner.length > 0) && (
+        <div className="bg-[#fff8c5] border border-[#d4a72c] rounded-xl px-4 py-3 text-sm text-[#7d4e00] flex flex-col gap-3">
+          <p className="font-semibold">הערה: {excludedStudents.toLocaleString()} תלמידים באיתור רשומים בסמלים שהוצאו מהחישוב</p>
+          {scope.not_in_amhi.length > 0 && (
+            <div>
+              <p>סמלים באיתור שלא מופיעים בקובץ אמח&quot;י ({scope.not_in_amhi.length}) — ייתכן גן שהמשרד עוד לא קלט, או סמל שגוי באיתור:</p>
+              <ExcludedTable rows={scope.not_in_amhi} showOwner={false} />
+            </div>
+          )}
+          {scope.other_owner.length > 0 && (
+            <details>
+              <summary className="cursor-pointer">
+                סמלים שבאמח&quot;י משויכים למוטב אחר: {scope.other_owner.length} גנים, {scope.other_owner.reduce((t, e) => t + e.students, 0).toLocaleString()} תלמידים (לחץ לפירוט)
+              </summary>
+              <ExcludedTable rows={scope.other_owner} showOwner={true} />
+            </details>
+          )}
         </div>
       )}
     </div>
@@ -176,6 +243,11 @@ export default function KindergartenControlPage() {
       'שגויים': k.wrong_students, 'לא במצבת': k.not_in_mazevet, 'בגן אחר במצבת': k.other_kg_in_mazevet,
     }))
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kg), 'גנים')
+    const excluded = [
+      ...report.scope.not_in_amhi.map(e => ({ 'סיבה': 'לא מופיע באמח"י', 'סמל מוסד': e.mosad_code, 'שם': e.mosad_name, 'תלמידים באיתור': e.students, 'מוטב באמח"י': '' })),
+      ...report.scope.other_owner.map(e => ({ 'סיבה': 'משויך למוטב אחר', 'סמל מוסד': e.mosad_code, 'שם': e.mosad_name, 'תלמידים באיתור': e.students, 'מוטב באמח"י': [e.owner_code, e.owner_name].filter(Boolean).join(' ') })),
+    ]
+    if (excluded.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(excluded), 'סמלים מחוץ לחישוב')
     XLSX.writeFile(wb, `בקרת_גנים_${report.period}.xlsx`)
   }
 
@@ -206,12 +278,20 @@ export default function KindergartenControlPage() {
             ['deviation_class_size', 'תקן ילדים בגן מיוחד (זכאות סטייה = התקן פחות הילדים)'],
             ['aide_threshold', 'סף משובצים 3-4 לזכאות לסייעת שנייה'],
             ['aide_topic', 'קוד נושא סייעת שנייה (מוכרים)'],
-          ] as [keyof KgSettings, string][]).map(([k, label]) => (
+          ] as ['deviation_class_size' | 'aide_threshold' | 'aide_topic', string][]).map(([k, label]) => (
             <div key={k}>
               <label className="block text-xs text-[#636c76] mb-1.5 font-medium">{label}</label>
               <input type="number" value={draft[k]} onChange={e => setDraft({ ...draft, [k]: Number(e.target.value) })} className={`${inputCls} w-32`} />
             </div>
           ))}
+          <div>
+            <label className="block text-xs text-[#636c76] mb-1.5 font-medium">סמל מוטב הרשות (מאמח&quot;י)</label>
+            <input value={draft.authority_code} onChange={e => setDraft({ ...draft, authority_code: e.target.value.replace(/\D/g, '') })} className={`${inputCls} w-32`} />
+          </div>
+          <div>
+            <label className="block text-xs text-[#636c76] mb-1.5 font-medium">שם המוטב</label>
+            <input value={draft.authority_name} onChange={e => setDraft({ ...draft, authority_name: e.target.value })} className={`${inputCls} w-44`} />
+          </div>
           <button onClick={saveSettings} className="px-4 py-2 text-sm bg-[#0969da] text-white rounded-lg hover:bg-[#0550ae]">שמור וחשב מחדש</button>
         </div>
       )}
@@ -236,6 +316,8 @@ export default function KindergartenControlPage() {
               <a href="/authority-files" className="underline">לטעינה</a>
             </div>
           )}
+
+          <ScopeNotice scope={report.scope} hasAmhi={!!report.files.amhi} />
 
           {sum && (
             <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-4 gap-3">

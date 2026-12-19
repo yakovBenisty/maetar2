@@ -73,7 +73,8 @@ export const FILE_TYPES: Record<AuthFileType, FileTypeDef> = {
       { key: 'assigned_34', label: 'משובצים גילאי 3-4', required: true, kind: 'number', synonyms: ['כמות משובצים גילאי 3-4 לפי כיתה', 'כמות משובצים גילאי 3-4', 'משובצים גילאי 3-4'] },
       { key: 'assigned_56', label: 'משובצים גילאי 5-6', required: true, kind: 'number', synonyms: ['כמות משובצים גילאי 5-6 ומעלה לפי כיתה', 'כמות משובצים גילאי 5-6 ומעלה', 'משובצים גילאי 5-6'] },
       { key: 'mosad_name', label: 'שם מוסד', required: false, kind: 'text', synonyms: ['שם מוסד'] },
-      { key: 'mutav_code', label: 'סמל מוטב', required: false, kind: 'number', synonyms: ['סמל מוטב בגנים', 'סמל מוטב'] },
+      { key: 'mutav_code', label: 'סמל מוטב (לסינון לפי הרשות)', required: false, kind: 'id', synonyms: ['סמל מוטב בגנים', 'סמל מוטב'] },
+      { key: 'mutav_name', label: 'שם מוטב (לסינון לפי הרשות)', required: false, kind: 'text', synonyms: ['תאור מוטב בגנים', 'תיאור מוטב בגנים', 'שם מוטב'] },
       { key: 'wrong_34', label: 'שגויי שיבוץ גילאי 3-4', required: false, kind: 'number', synonyms: ['כמות שגויי שיבוץ גילאי 3-4'] },
       { key: 'wrong_56', label: 'שגויי שיבוץ גילאי 5-6', required: false, kind: 'number', synonyms: ['כמות שגויי שיבוץ גילאי 5-6 ומעלה', 'כמות שגויי שיבוץ גילאי 5-6'] },
     ],
@@ -362,4 +363,24 @@ export function decodeText(bytes: Uint8Array, choice: EncodingChoice = 'auto'): 
   } catch {
     return { text: decodeAs(bytes, 'windows-1255'), encoding: 'windows-1255' }
   }
+}
+
+// ─── מוטב הרשות ────────────────────────────────────────────────────────────────
+
+/** המוטב שהנתונים שלו נטענים ומחושבים. נשמר בהגדרות (AUTH_SETTINGS). */
+export interface Authority { code: string; name: string }
+export const DEFAULT_AUTHORITY: Authority = { code: '10402469', name: 'עירית נתיבות' }
+
+/** שם להשוואה: בלי גרשיים ורווחים כפולים; "עיריית" = "עירית". */
+export function normName(v: unknown): string {
+  return cellText(v).replace(/["'״׳]/g, '').replace(/\s+/g, ' ').replace(/עיריית/g, 'עירית').trim()
+}
+
+/** האם שורה שייכת למוטב: לפי סמל המוטב, ואם אין — לפי השם. null = אין בשורה סמל או שם מוטב. */
+export function matchesAuthority(code: unknown, name: unknown, a: Authority): boolean | null {
+  const c = normCode(code)
+  if (c) return c === normCode(a.code)
+  const nm = normName(name)
+  if (nm) return nm === normName(a.name)
+  return null
 }
