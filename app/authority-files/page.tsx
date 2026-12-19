@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorkBook } from 'xlsx'
 import {
   FILE_TYPES, FILE_TYPE_ORDER, cellText, detectHeaderRow, suggestMapping, detectDateOrder, parseDate,
-  type AuthFileType, type RowFilter, type SavedMapping,
+  isTextFile, decodeText, ENCODING_LABELS,
+  type AuthFileType, type RowFilter, type SavedMapping, type EncodingChoice, type TextEncoding,
 } from '@/lib/authority-files'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -20,6 +21,8 @@ interface ParsedFile {
   sheet: string
   grid: unknown[][]        // כל שורות הגיליון
   headerRow: number
+  /** בקובץ טקסט (CSV): הקידוד שבו פוענח */
+  encoding: TextEncoding | null
 }
 
 const NONE = ''
@@ -61,6 +64,7 @@ export default function AuthorityFilesPage() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const wbRef = useRef<WorkBook | null>(null)
+  const bytesRef = useRef<Uint8Array | null>(null)
 
   const loadStatus = useCallback(async () => {
     const d = await fetch(`/api/authority-files?period=${period}`, { cache: 'no-store' }).then(r => r.json()).catch(() => null)
@@ -107,22 +111,43 @@ export default function AuthorityFilesPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [table, type])
 
+  /** קריאת הקובץ: Excel כמו שהוא; CSV מפוענח קודם לעברית תקינה (UTF-8 / Windows-1255 / UTF-16). */
+  const readWorkbook = async (filename: string, bytes: Uint8Array, choice: EncodingChoice) => {
+    const XLSX = await import('xlsx')
+    if (isTextFile(filename, bytes)) {
+      const { text, encoding } = decodeText(bytes, choice)
+      // raw: ערכים נשארים טקסט (ת"ז עם אפסים מובילים, תאריכים) — הנרמול נעשה בשדות עצמם
+      return { wb: XLSX.read(text, { type: 'string', raw: true }), encoding }
+    }
+    return { wb: XLSX.read(bytes, { type: 'array', cellDates: true }), encoding: null }
+  }
+
+  const loadParsed = async (filename: string, bytes: Uint8Array, choice: EncodingChoice) => {
+    const XLSX = await import('xlsx')
+    const { wb, encoding } = await readWorkbook(filename, bytes, choice)
+    const sheet = wb.SheetNames[0]
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheet], { header: 1, raw: true, defval: '' })
+    wbRef.current = wb
+    setParsed({ filename, sheetNames: wb.SheetNames, sheet, grid, headerRow: detectHeaderRow(grid, type), encoding })
+  }
+
   const onFile = async (file: File) => {
     setMsg(null)
     setBusy(true)
     try {
-      const XLSX = await import('xlsx')
-      const buf = await file.arrayBuffer()
-      const wb = XLSX.read(buf, { type: 'array', cellDates: true })
-      const sheet = wb.SheetNames[0]
-      const grid = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheet], { header: 1, raw: true, defval: '' })
-      setParsed({ filename: file.name, sheetNames: wb.SheetNames, sheet, grid, headerRow: detectHeaderRow(grid, type) })
-      wbRef.current = wb
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      bytesRef.current = bytes
+      await loadParsed(file.name, bytes, 'auto')
     } catch (e) {
       setMsg({ kind: 'err', text: `לא ניתן לקרוא את הקובץ: ${e instanceof Error ? e.message : 'שגיאה'}` })
     } finally {
       setBusy(false)
     }
+  }
+
+  const onEncoding = async (choice: EncodingChoice) => {
+    if (!parsed || !bytesRef.current) return
+    await loadParsed(parsed.filename, bytesRef.current, choice)
   }
 
   const onSheet = async (sheet: string) => {
@@ -265,7 +290,7 @@ export default function AuthorityFilesPage() {
           </div>
           <div>
             <label className="block text-xs text-[#636c76] mb-1.5 font-medium">קובץ (Excel או CSV)</label>
-            <input type="file" accept=".xlsx,.xls,.csv" disabled={busy}
+            <input type="file" accept=".xlsx,.xls,.csv,.txt,.tsv" disabled={busy}
               onChange={e => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = '' }}
               className="text-sm" />
           </div>
@@ -281,6 +306,13 @@ export default function AuthorityFilesPage() {
           <>
             <div className="flex items-end gap-3 flex-wrap text-sm">
               <span className="font-semibold text-[#1f2328]">{parsed.filename}</span>
+              {parsed.encoding && (
+                <label className="flex items-center gap-2 text-xs text-[#636c76]" title="אם העברית מופיעה משובשת בדוגמאות — בחר קידוד אחר">קידוד
+                  <select value={parsed.encoding} onChange={e => onEncoding(e.target.value as EncodingChoice)} className={inputCls}>
+                    {(Object.keys(ENCODING_LABELS) as TextEncoding[]).map(k => <option key={k} value={k}>{ENCODING_LABELS[k]}</option>)}
+                  </select>
+                </label>
+              )}
               {parsed.sheetNames.length > 1 && (
                 <label className="flex items-center gap-2 text-xs text-[#636c76]">גיליון
                   <select value={parsed.sheet} onChange={e => onSheet(e.target.value)} className={inputCls}>
