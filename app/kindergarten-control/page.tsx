@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import { ModuleRegistry, AllCommunityModule, type ColDef } from 'ag-grid-community'
 import 'ag-grid-community/styles/ag-grid.css'
@@ -180,6 +180,22 @@ function ExcludedTable({ rows, showOwner }: { rows: ExcludedKg[]; showOwner: boo
   )
 }
 
+function SummaryRow({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="border border-[#d4a72c] rounded-lg bg-white/40">
+      <div className="flex items-center gap-3 px-3 py-1.5">
+        <span className="flex-1">{summary}</span>
+        <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
+          className="shrink-0 text-xs px-2 py-0.5 rounded border border-[#d4a72c] hover:bg-[#fff1a8]">
+          {open ? '▴ צמצם' : '▾ הרחב'}
+        </button>
+      </div>
+      {open && <div className="px-3 pb-2">{children}</div>}
+    </div>
+  )
+}
+
 function ScopeNotice({ scope, hasAmhi }: { scope: KgReport['scope']; hasAmhi: boolean }) {
   const who = `${scope.authority_code} ${scope.authority_name}`
   if (!hasAmhi) return null
@@ -200,21 +216,18 @@ function ScopeNotice({ scope, hasAmhi }: { scope: KgReport['scope']; hasAmhi: bo
         {scope.shguim_total > 0 && <> · שגויים: {scope.shguim_kept.toLocaleString()} מתוך {scope.shguim_total.toLocaleString()}</>}.
       </div>
       {(scope.not_in_amhi.length > 0 || scope.other_owner.length > 0) && (
-        <div className="bg-[#fff8c5] border border-[#d4a72c] rounded-xl px-4 py-3 text-sm text-[#7d4e00] flex flex-col gap-3">
+        <div className="bg-[#fff8c5] border border-[#d4a72c] rounded-xl px-4 py-3 text-sm text-[#7d4e00] flex flex-col gap-2">
           <p className="font-semibold">הערה: {excludedStudents.toLocaleString()} תלמידים באיתור רשומים בסמלים שהוצאו מהחישוב</p>
           {scope.not_in_amhi.length > 0 && (
-            <div>
-              <p>סמלים באיתור שלא מופיעים בקובץ אמח&quot;י ({scope.not_in_amhi.length}) — ייתכן גן שהמשרד עוד לא קלט, או סמל שגוי באיתור:</p>
+            <SummaryRow summary={<>סמלים באיתור שלא מופיעים בקובץ אמח&quot;י: <strong>{scope.not_in_amhi.length}</strong> גנים, <strong>{scope.not_in_amhi.reduce((t, e) => t + e.students, 0).toLocaleString()}</strong> תלמידים</>}>
+              <p className="text-xs">ייתכן גן שהמשרד עוד לא קלט, או סמל שגוי באיתור.</p>
               <ExcludedTable rows={scope.not_in_amhi} showOwner={false} />
-            </div>
+            </SummaryRow>
           )}
           {scope.other_owner.length > 0 && (
-            <details>
-              <summary className="cursor-pointer">
-                סמלים שבאמח&quot;י משויכים למוטב אחר: {scope.other_owner.length} גנים, {scope.other_owner.reduce((t, e) => t + e.students, 0).toLocaleString()} תלמידים (לחץ לפירוט)
-              </summary>
+            <SummaryRow summary={<>סמלים שבאמח&quot;י משויכים למוטב אחר: <strong>{scope.other_owner.length}</strong> גנים, <strong>{scope.other_owner.reduce((t, e) => t + e.students, 0).toLocaleString()}</strong> תלמידים</>}>
               <ExcludedTable rows={scope.other_owner} showOwner={true} />
-            </details>
+            </SummaryRow>
           )}
         </div>
       )}
