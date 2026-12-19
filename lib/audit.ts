@@ -1,6 +1,7 @@
 import type { Db } from 'mongodb'
 import { COLLECTION_DEFAULTS } from '@/lib/collection-defaults'
 import { yyyymmExprFromField } from '@/lib/report-date-utils'
+import { guideCollection } from '@/lib/budget-topics'
 
 /**
  * דוח בקרה — אפיון v2 (פרויקט "דוח מיתר"):
@@ -51,6 +52,8 @@ export interface AuditTopic {
   items: AuditItem[]
   has_diff: boolean
   total_payment: number
+  /** config = לפי מיפוי הנושאים; guide = שויך אוטומטית לפי אוגדן המשרד */
+  mapped_by: 'config' | 'guide'
 }
 
 export interface UnmappedTopic { code: string; name: string | null; collection: string | null; reason: string; items: { tachula: string; payment: number; shulam: number }[] }
@@ -76,6 +79,7 @@ const RATE_TOTAL: Record<string, { qty?: string[]; rate: string[]; total: string
   MOADON:   { qty: ['מספר_מועדוניות'], rate: ['עלות', 'אחוז_השתתפות'], total: ['סכום_מחושב'] },
   HASAOT:   { rate: ['מקדם_התיקרות', 'מקדם_מימון'], total: ['סכום_מחושב'] },
   YADANIIM: { qty: ['סכום_מחושב'], rate: [], total: [] },
+  MUTAVIM:  { qty: ['מספר_יחידות'], rate: ['עלות', 'אחוז_השתתפות'], total: ['סכום_מחושב'] },
 }
 const EXCLUDED_COLLECTIONS = new Set(['HASNET'])
 const TIME_FIELDS = new Set(['חודש_תחולה', 'חודש_חישוב', 'קוד_נושא'])
@@ -139,7 +143,7 @@ export async function runAudit(db: Db, calcMonth: string): Promise<AuditResult> 
   const control1: AuditTopic[] = [], control2: AuditTopic[] = [], newTopics: AuditTopic[] = []
   const unmapped: UnmappedTopic[] = []
   let invoiceTotal = 0
-  const pending: { code: string; name: string | null; collection: string; jobs: (() => Promise<void>)[]; topicItems: { item: AuditItem; isNew: boolean }[] }[] = []
+  const pending: { code: string; name: string | null; collection: string; mappedBy: 'config' | 'guide'; jobs: (() => Promise<void>)[]; topicItems: { item: AuditItem; isNew: boolean }[] }[] = []
 
   for (const [code, rows] of byCode) {
     const current = rows.filter(r => r.c === P)
@@ -147,12 +151,15 @@ export async function runAudit(db: Db, calcMonth: string): Promise<AuditResult> 
     invoiceTotal += current.reduce((t, r) => t + r.pay, 0)
     const name = names.get(code) || current[0].name || null
     const cfg = cfgMap.get(code)
-    const collection = String(cfg?.check_collection ?? '').trim()
+    const cfgCollection = String(cfg?.check_collection ?? '').trim()
+    // נושא בלי קובץ במיפוי — שיוך לפי אוגדן המשרד (מודל במת"מ → קובץ מית"ר)
+    const collection = cfgCollection || guideCollection(code) || ''
+    const mappedBy: 'config' | 'guide' = cfgCollection ? 'config' : 'guide'
 
     if (!collection || EXCLUDED_COLLECTIONS.has(collection) || cfg?.exclude_from_audit) {
       unmapped.push({
         code, name, collection: collection || null,
-        reason: !collection ? 'לא ממופה לקובץ מפורט' : EXCLUDED_COLLECTIONS.has(collection) ? `${collection} מוחרג מהבקרה` : 'הוחרג מהבקרה בהגדרות הנושא',
+        reason: !collection ? 'אין קובץ מפורט במיפוי ולא באוגדן המשרד' : EXCLUDED_COLLECTIONS.has(collection) ? `${collection} מוחרג מהבקרה` : 'הוחרג מהבקרה בהגדרות הנושא',
         items: current.sort((a, b) => b.t - a.t).map(r => ({ tachula: ymStr(r.t), payment: r.pay, shulam: r.shulam })),
       })
       continue
@@ -207,19 +214,19 @@ export async function runAudit(db: Db, calcMonth: string): Promise<AuditResult> 
       })
       })
     }
-    pending.push({ code, name, collection, jobs, topicItems })
+    pending.push({ code, name, collection, mappedBy, jobs, topicItems })
   }
 
   // ההשוואות בקבצים המפורטים רצות במקביל (עד 8 בכל פעם)
   const allJobs = pending.flatMap(p => p.jobs)
   for (let i = 0; i < allJobs.length; i += 8) await Promise.all(allJobs.slice(i, i + 8).map(j => j()))
 
-  for (const { code, name, collection, topicItems } of pending) {
+  for (const { code, name, collection, mappedBy, topicItems } of pending) {
     const order = (x: { item: AuditItem }) => x.item.tachula
     topicItems.sort((a, b) => order(b).localeCompare(order(a)))
 
     const mk = (items: AuditItem[]): AuditTopic => ({
-      code, name, collection, items,
+      code, name, collection, items, mapped_by: mappedBy,
       has_diff: items.some(i => i.has_diff),
       total_payment: items.reduce((t, i) => t + Math.abs(i.payment), 0),
     })

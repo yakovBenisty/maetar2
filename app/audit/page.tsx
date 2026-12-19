@@ -169,7 +169,9 @@ function TopicCard({ topic, expanded, onToggle, onlyDiff }: { topic: AuditTopic;
           <div className="min-w-0">
             <p className="font-bold text-sm text-[#1f2328] truncate">נושא {topic.code}{topic.name ? ` — ${topic.name}` : ''}</p>
             <p className="text-xs text-[#636c76]">
-              <span className="font-mono">{topic.collection}</span> · {topic.items.length} תחולות
+              <span className="font-mono">{topic.collection}</span>
+              {topic.mapped_by === 'guide' && <span className="mx-1 px-1.5 py-0.5 rounded bg-[#ddf4ff] text-[#0550ae]" title="לנושא אין קובץ במיפוי הנושאים; הקובץ נקבע לפי שיוך הנושאים למודלים באוגדן התקצוב של משרד החינוך">שויך לפי אוגדן המשרד</span>}
+              {' · '}{topic.items.length} תחולות
               {topic.items.length > 1 && ` (${topic.items.map(i => shortMonth(i.tachula)).join(', ')})`}
             </p>
           </div>
@@ -210,7 +212,7 @@ function UnmappedSection({ items }: { items: UnmappedTopic[] }) {
     <section className="flex flex-col gap-2">
       <div className="flex items-baseline gap-3 flex-wrap">
         <h2 className="text-lg font-bold text-[#1f2328]">נושאים ללא קובץ מפורט</h2>
-        <span className="text-xs text-[#636c76]">התקבל כסף אבל אין קובץ להשוואה. אפשר למפות במסך &quot;מיפוי נושאים&quot;.</span>
+        <span className="text-xs text-[#636c76]">התקבל כסף אבל אין קובץ מית&quot;ר להשוואה — לא במיפוי הנושאים ולא באוגדן המשרד.</span>
         <span className="text-xs text-[#636c76] mr-auto">סה&quot;כ {fmtMoney(total)}</span>
       </div>
       <div className="overflow-x-auto bg-white border border-[#d1d9e0] rounded-xl">
@@ -255,7 +257,7 @@ ${it.note ? `<p class="note">${esc(it.note)}</p>` : ''}${rows.length ? `<table><
   const section = (title: string, topics: AuditTopic[]) => {
     const withDiff = topics.filter(t => t.has_diff);
     if (!withDiff.length) return '';
-    return `<h2>${title}</h2>${withDiff.map(t => `<h3>נושא ${t.code}${t.name ? ' — ' + esc(t.name) : ''} (${t.collection})</h3>${t.items.filter(i => i.has_diff).map(i => itemHtml(t, i)).join('')}`).join('')}`;
+    return `<h2>${title}</h2>${withDiff.map(t => `<h3>נושא ${t.code}${t.name ? ' — ' + esc(t.name) : ''} (${t.collection}${t.mapped_by === 'guide' ? ', שויך לפי אוגדן המשרד' : ''})</h3>${t.items.filter(i => i.has_diff).map(i => itemHtml(t, i)).join('')}`).join('')}`;
   };
   const unmapped = r.unmapped.length ? `<h2>נושאים ללא קובץ מפורט</h2><table><thead><tr><th>קוד</th><th>נושא</th><th>סיבה</th><th>הפרש בחשבונית</th></tr></thead><tbody>${r.unmapped.map(u => `<tr><td>${u.code}</td><td>${esc(u.name ?? '')}</td><td>${esc(u.reason)}</td><td>${fmtMoney(u.items.reduce((s, i) => s + i.payment, 0))}</td></tr>`).join('')}</tbody></table>` : '';
   const html = `<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="UTF-8"><style>
