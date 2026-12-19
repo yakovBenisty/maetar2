@@ -6,6 +6,7 @@ import { ModuleRegistry, AllCommunityModule, type ColDef } from 'ag-grid-communi
 import 'ag-grid-community/styles/ag-grid.css'
 import 'ag-grid-community/styles/ag-theme-alpine.css'
 import { defaultColDefWithFilter } from '@/app/components/gridDefaults'
+import { ChildrenGapPanel, TeachersGapPanel, AideGapPanel } from './GapPanels'
 import type { KgReport, KgRow, StudentCheck, KgSettings, ExcludedKg, EntitlementCheck, EntitlementRow, EligibilityKind } from '@/lib/kindergarten-control'
 
 ModuleRegistry.registerModules([AllCommunityModule])
@@ -23,17 +24,20 @@ const fmt = (v: number | null | undefined) => (v === null || v === undefined ? '
 
 // ─── Summary card: שלושה מספרים כמו בדוח החודשי ──────────────────────────────────
 
-function GapCard({ title, a, b, gap, note, children }: {
+function GapCard({ title, a, b, gap, note, children, onGapClick, active }: {
   title: string
   a: { label: string; value: number | null }
   b: { label: string; value: number | null }
   gap: number | null
   note?: string
   children?: React.ReactNode
+  /** לחיצה על הפער פותחת את הפירוט */
+  onGapClick?: () => void
+  active?: boolean
 }) {
   const gapColor = gap === null ? 'text-[#636c76]' : gap === 0 ? 'text-[#1a7f37]' : 'text-[#cf222e]'
   return (
-    <div className="bg-white border border-[#d1d9e0] rounded-xl overflow-hidden flex flex-col">
+    <div className={`bg-white border rounded-xl overflow-hidden flex flex-col ${active ? 'border-[#0969da] ring-1 ring-[#0969da]' : 'border-[#d1d9e0]'}`}>
       <div className="px-4 py-2.5 bg-[#f6f8fa] border-b border-[#d1d9e0] font-semibold text-sm text-[#1f2328]">{title}</div>
       <div className="grid grid-cols-3 text-center divide-x divide-x-reverse divide-[#d1d9e0]">
         {[a, b].map(x => (
@@ -42,10 +46,17 @@ function GapCard({ title, a, b, gap, note, children }: {
             <p className="text-2xl font-bold text-[#1f2328] mt-1">{fmt(x.value)}</p>
           </div>
         ))}
-        <div className="px-2 py-3">
-          <p className="text-xs text-[#636c76]">פער</p>
-          <p className={`text-2xl font-bold mt-1 ${gapColor}`}>{fmt(gap)}</p>
-        </div>
+        {onGapClick && gap !== null ? (
+          <button onClick={onGapClick} title="לחץ לפירוט הפער" className="px-2 py-3 hover:bg-[#f6f8fa] transition-colors">
+            <p className="text-xs text-[#0969da]">פער · {active ? 'הסתר פירוט ▴' : 'פירוט ▾'}</p>
+            <p className={`text-2xl font-bold mt-1 underline decoration-dotted underline-offset-4 ${gapColor}`}>{fmt(gap)}</p>
+          </button>
+        ) : (
+          <div className="px-2 py-3">
+            <p className="text-xs text-[#636c76]">פער</p>
+            <p className={`text-2xl font-bold mt-1 ${gapColor}`}>{fmt(gap)}</p>
+          </div>
+        )}
       </div>
       {(note || children) && (
         <div className="px-4 py-2.5 border-t border-[#d1d9e0] text-xs text-[#636c76] flex flex-col gap-1">
@@ -221,7 +232,8 @@ export default function KindergartenControlPage() {
   const [onlyIssues, setOnlyIssues] = useState(true)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [draft, setDraft] = useState<KgSettings | null>(null)
-  const [openPanel, setOpenPanel] = useState<EligibilityKind | null>(null)
+  const [openPanel, setOpenPanel] = useState<EligibilityKind | 'children' | 'teachers' | 'aide' | null>(null)
+  const togglePanel = (p: NonNullable<typeof openPanel>) => setOpenPanel(o => (o === p ? null : p))
   const [busy, setBusy] = useState('')
 
   useEffect(() => {
@@ -367,6 +379,24 @@ export default function KindergartenControlPage() {
       }))
       if (rows.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), KIND_LABELS[kind])
     }
+    const gd = report.gap_details
+    const sheet = (rows: Record<string, unknown>[], name: string) => { if (rows.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name) }
+    sheet(gd.children.streams.filter(r => r.itur > 0 || (r.amhi ?? 0) > 0 || r.mitar !== null).map(r => ({
+      'סוג חינוך': r.sug, 'גיל': r.age, 'זרם': r.stream, 'איתור': r.itur, 'אמח"י': r.amhi ?? '', 'מיתר': r.mitar ?? '',
+      'איתור פחות מיתר': r.itur - (r.mitar ?? 0), 'תת-נושאים במיתר': r.mitar_labels.join(' · '),
+    })), 'פער קליטה - זרמים')
+    sheet(gd.children.kindergartens.map(k => ({
+      'סמל מוסד': k.mosad_code, 'גן': k.mosad_name, 'סוג חינוך': k.sug_hinuch, 'פיקוח': k.pikuach,
+      'איתור 3-4': k.itur_34, 'אמח"י 3-4': k.amhi_34 ?? '', 'איתור 5-6': k.itur_56, 'אמח"י 5-6': k.amhi_56 ?? '', 'הפרש': k.diff,
+    })), 'פער קליטה - גנים')
+    sheet(gd.children.students.map(i => ({
+      'סיבה': i.reason, 'מתוקצב': i.not_budgeted ? 'לא' : '', 'גן': i.mosad_name, 'סמל מוסד': i.mosad_code, 'ת"ז': i.student_id,
+      'שם פרטי': i.first_name, 'שם משפחה': i.last_name, 'תאריך לידה': i.birth_date, 'קבוצת גיל': i.age_group, 'הסבר': i.detail,
+    })), 'פער קליטה - ילדים')
+    sheet(gd.teachers.streams.map(r => ({ 'זרם': r.stream || 'כל הגנים', 'גנים (נדרש)': r.required ?? '', 'משרות GY033 (בפועל)': r.actual ?? '', 'שורות GY033': r.labels.join(' · ') })), 'גננות - זרמים')
+    sheet(gd.aide.map(r => ({
+      'סמל מוסד': r.mosad_code, 'גן': r.mosad_name, 'משובצים 3-4 באמח"י': r.amhi_34 ?? '', 'טרום במצבת': r.mazevet_trom ?? '', 'יחידות במוכרים': r.units, 'מצב': r.status,
+    })), 'סייעת שנייה - סמלים')
     XLSX.writeFile(wb, `בקרת_גנים_${report.period}.xlsx`)
   }
 
@@ -445,6 +475,7 @@ export default function KindergartenControlPage() {
                 a={{ label: 'ילדים ברשות', value: hasItur ? sum.children.authority : null }}
                 b={{ label: 'ילדים מתוקצבים', value: sum.children.budgeted }}
                 gap={hasItur ? sum.children.gap : null}
+                onGapClick={() => togglePanel('children')} active={openPanel === 'children'}
                 note={sum.children.budgeted === null ? 'קבצי GY003/GY019 של החודש לא נמצאו' : undefined}>
                 <p>מתוקצבים: GY003 {fmt(sum.children.budgeted_gy003)} + ילדי חובה GY019 {fmt(sum.children.budgeted_gy019_hova)}</p>
                 {!!sum.children.completion && <p>ילדי השלמה ב-GY003: {fmt(sum.children.completion)} — תוספת תקציבית לגנים קטנים, לא ילדים רשומים; לא נספרים במתוקצבים ובפער</p>}
@@ -457,6 +488,7 @@ export default function KindergartenControlPage() {
                 a={{ label: 'חיוב גננות נדרש', value: sum.teachers.required }}
                 b={{ label: 'חיוב גננות בפועל', value: sum.teachers.actual }}
                 gap={sum.teachers.gap}
+                onGapClick={() => togglePanel('teachers')} active={openPanel === 'teachers'}
                 note={sum.teachers.actual === null ? 'קובץ GY033 של החודש לא נמצא' : undefined}>
                 <p>נדרש = מספר הגנים {sum.teachers.required_source === 'amhi' ? 'באמח"י' : sum.teachers.required_source === 'itur' ? 'באיתור' : ''} (גננת לכל גן) · בפועל = משרות מדווחות ב-GY033 + קיזוז גננות חרדי</p>
                 {sum.teachers.rows.map(r => (
@@ -468,7 +500,8 @@ export default function KindergartenControlPage() {
               <GapCard title="1.3 סייעת שנייה"
                 a={{ label: 'גנים זכאים', value: report.files.amhi ? sum.aide.eligible : null }}
                 b={{ label: 'גנים מתוקצבים', value: sum.aide.budgeted }}
-                gap={report.files.amhi ? sum.aide.gap : null}>
+                gap={report.files.amhi ? sum.aide.gap : null}
+                onGapClick={() => togglePanel('aide')} active={openPanel === 'aide'}>
                 <p>זכאי = {report.settings.aide_threshold} ומעלה משובצים בגילאי 3-4 באמח&quot;י · מתוקצבים = יחידות נושא {report.settings.aide_topic} במוכרים</p>
                 <p>תלמידי טרום בגנים הזכאים: אמח&quot;י {fmt(sum.aide.amhi_trom_students)} · מצבת {fmt(sum.aide.mazevet_trom_students)} ({sum.aide.mazevet_eligible} גנים)</p>
               </GapCard>
@@ -476,30 +509,35 @@ export default function KindergartenControlPage() {
               <GapCard title="1.4 ילדי סטייה"
                 a={{ label: 'אמור להגיע', value: hasItur && report.files.amhi ? report.checks.deviation.expected : null }}
                 b={{ label: 'התקבל (GY019)', value: report.checks.deviation.received }}
-                gap={hasItur && report.files.amhi ? report.checks.deviation.gap : null}>
+                gap={hasItur && report.files.amhi ? report.checks.deviation.gap : null}
+                onGapClick={() => togglePanel('deviation')} active={openPanel === 'deviation'}>
                 <p>לכל גן מיוחד ({sum.deviation.special_kindergartens} גנים): {report.settings.deviation_class_size} פחות מספר הילדים באיתור · התקבל = ילדי סטייה ב-GY019</p>
                 {report.checks.deviation.excluded_count > 0 && <p>{report.checks.deviation.excluded_count} גנים סומנו לא זכאים ({fmt(report.checks.deviation.excluded_expected)}) — לא נספרים בפער</p>}
-                {hasItur && report.files.amhi && <button onClick={() => setOpenPanel(p => p === 'deviation' ? null : 'deviation')} className="self-start text-[#0969da] hover:underline">{openPanel === 'deviation' ? '▴ הסתר פירוט' : '▾ פירוט לפי גן וסימון זכאות'}</button>}
+                {hasItur && report.files.amhi && <button onClick={() => togglePanel('deviation')} className="self-start text-[#0969da] hover:underline">{openPanel === 'deviation' ? '▴ הסתר פירוט' : '▾ פירוט לפי גן וסימון זכאות'}</button>}
               </GapCard>
 
               <GapCard title="1.5 ילדי השלמה"
                 a={{ label: 'אמור להגיע (הערכה)', value: report.files.amhi ? report.checks.completion.expected : null }}
                 b={{ label: 'התקבל (GY003)', value: report.checks.completion.received }}
                 gap={report.files.amhi ? report.checks.completion.gap : null}
+                onGapClick={() => togglePanel('completion')} active={openPanel === 'completion'}
                 note={report.checks.completion.received === null ? 'קובץ GY003 של החודש לא נמצא' : undefined}>
                 <p>גן רגיל עם פחות מ-{report.settings.completion_class_size} משובצים באמח&quot;י ולפחות מחציתם בגילאי 5-6: ({report.settings.completion_class_size} פחות המשובצים) × חלק ילדי 5-6 · {report.checks.completion.rows.length} גנים</p>
                 <p>הערכה לפי אוגדן התקצוב — המספר המחייב הוא האישור במערכת &quot;סידור גנים – ילדי השלמה&quot;. גן שלא אושר אפשר לסמן כלא זכאי.</p>
                 {report.checks.completion.excluded_count > 0 && <p>{report.checks.completion.excluded_count} גנים סומנו לא זכאים ({fmt(report.checks.completion.excluded_expected)}) — לא נספרים בפער</p>}
-                {report.files.amhi && <button onClick={() => setOpenPanel(p => p === 'completion' ? null : 'completion')} className="self-start text-[#0969da] hover:underline">{openPanel === 'completion' ? '▴ הסתר פירוט' : '▾ פירוט לפי גן וסימון זכאות'}</button>}
+                {report.files.amhi && <button onClick={() => togglePanel('completion')} className="self-start text-[#0969da] hover:underline">{openPanel === 'completion' ? '▴ הסתר פירוט' : '▾ פירוט לפי גן וסימון זכאות'}</button>}
               </GapCard>
             </div>
           )}
 
-          {openPanel && (
+          {(openPanel === 'deviation' || openPanel === 'completion') && (
             <EntitlementPanel kind={openPanel} check={report.checks[openPanel]}
               received={openPanel === 'deviation' ? 'GY019' : 'GY003'}
               busy={busy} onToggle={toggleEligibility} onClose={() => setOpenPanel(null)} />
           )}
+          {openPanel === 'children' && <ChildrenGapPanel report={report} onClose={() => setOpenPanel(null)} />}
+          {openPanel === 'teachers' && <TeachersGapPanel report={report} onClose={() => setOpenPanel(null)} />}
+          {openPanel === 'aide' && <AideGapPanel report={report} onClose={() => setOpenPanel(null)} />}
 
           {hasItur && (
             <>

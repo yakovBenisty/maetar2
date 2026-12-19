@@ -73,6 +73,7 @@ export const FILE_TYPES: Record<AuthFileType, FileTypeDef> = {
       { key: 'assigned_34', label: 'משובצים גילאי 3-4', required: true, kind: 'number', synonyms: ['כמות משובצים גילאי 3-4 לפי כיתה', 'כמות משובצים גילאי 3-4', 'משובצים גילאי 3-4'] },
       { key: 'assigned_56', label: 'משובצים גילאי 5-6', required: true, kind: 'number', synonyms: ['כמות משובצים גילאי 5-6 ומעלה לפי כיתה', 'כמות משובצים גילאי 5-6 ומעלה', 'משובצים גילאי 5-6'] },
       { key: 'mosad_name', label: 'שם מוסד', required: false, kind: 'text', synonyms: ['שם מוסד'] },
+      { key: 'pikuach', label: 'פיקוח (ממלכתי / ממלכתי דתי / חרדי)', required: false, kind: 'text', synonyms: ['תאור פיקוח', 'תיאור פיקוח', 'פיקוח'] },
       { key: 'mutav_code', label: 'סמל מוטב (לסינון לפי הרשות)', required: false, kind: 'id', synonyms: ['סמל מוטב בגנים', 'סמל מוטב'] },
       { key: 'mutav_name', label: 'שם מוטב (לסינון לפי הרשות)', required: false, kind: 'text', synonyms: ['תאור מוטב בגנים', 'תיאור מוטב בגנים', 'שם מוטב'] },
       { key: 'wrong_34', label: 'שגויי שיבוץ גילאי 3-4', required: false, kind: 'number', synonyms: ['כמות שגויי שיבוץ גילאי 3-4'] },

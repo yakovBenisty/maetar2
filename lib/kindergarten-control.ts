@@ -53,6 +53,8 @@ export interface KgRow {
   mosad_code: string
   mosad_name: string
   sug_hinuch: string
+  /** פיקוח מאמח"י (אם מופה בטעינה) */
+  pikuach: string
   itur_total: number
   itur_age3: number
   itur_age4: number
@@ -117,6 +119,70 @@ export interface EntitlementCheck {
   gap: number | null
 }
 
+// ─── פירוט פערים (לחיצה על הפער בכרטיס) ──────────────────────────────────────
+
+/** 1.1 לפי סוג חינוך, גיל וזרם: איתור מול אמח"י מול מיתר */
+export interface StreamRow {
+  sug: 'רגיל' | 'מיוחד'
+  age: '3-4' | '5-6' | 'מתחת ל-3'
+  /** זרם (ממלכתי / ממ"ד / חרדי) — ריק כשבאמח"י לא מופה פיקוח */
+  stream: string
+  itur: number
+  amhi: number | null
+  mitar: number | null
+  /** תת-הנושאים במיתר שנספרו בשורה */
+  mitar_labels: string[]
+}
+
+/** 1.1 גן שבו מספר הילדים באיתור שונה מהמשובצים באמח"י */
+export interface KgCountDiff {
+  mosad_code: string
+  mosad_name: string
+  sug_hinuch: string
+  pikuach: string
+  itur_34: number
+  amhi_34: number | null
+  itur_56: number
+  amhi_56: number | null
+  /** איתור פחות אמח"י (כל הגילים) */
+  diff: number
+}
+
+/** 1.1 ילד באיתור עם סיבה שמסבירה פער (שורה לכל סיבה) */
+export interface ChildIssue {
+  student_id: string
+  first_name: string
+  last_name: string
+  mosad_code: string
+  mosad_name: string
+  birth_date: string
+  age_group: AgeGroup
+  reason: string
+  /** האם הסיבה מורידה את הילד מהמתוקצבים */
+  not_budgeted: boolean
+  detail: string
+}
+
+/** 1.3 סייעת שנייה לכל סמל: זכאות לפי אמח"י מול יחידות בקובץ המוכרים */
+export interface AideRow {
+  mosad_code: string
+  mosad_name: string
+  amhi_34: number | null
+  mazevet_trom: number | null
+  eligible: boolean
+  units: number
+  status: 'זכאי ולא מקבל' | 'מקבל ולא זכאי לפי אמח"י' | 'זכאי ומקבל'
+}
+
+/** 1.2 גננות לפי זרם: גנים (נדרש) מול משרות ב-GY033 */
+export interface TeacherStreamRow { stream: string; required: number | null; actual: number | null; labels: string[] }
+
+export interface GapDetails {
+  children: { stream_known: boolean; streams: StreamRow[]; kindergartens: KgCountDiff[]; students: ChildIssue[] }
+  aide: AideRow[]
+  teachers: { stream_known: boolean; streams: TeacherStreamRow[]; kindergartens: { mosad_code: string; mosad_name: string; sug_hinuch: string; pikuach: string }[] }
+}
+
 export interface KgReport {
   period: string
   school_year_start: number
@@ -143,6 +209,7 @@ export interface KgReport {
   /** שגויים שאינם תלמידים באיתור (לא נכנסים לספירת השגויים של הרשות) */
   errors_outside_itur: number
   checks: { deviation: EntitlementCheck; completion: EntitlementCheck }
+  gap_details: GapDetails
   summary: {
     children: { authority: number; budgeted_gy003: number | null; completion: number | null; budgeted_gy019_hova: number | null; budgeted: number | null; gap: number | null; wrong_kindergartens: number; wrong_students: number; not_in_mazevet: number; other_kg_in_mazevet: number }
     aide: { eligible: number; budgeted: number | null; gap: number | null; amhi_trom_students: number; mazevet_trom_students: number; mazevet_eligible: number }
@@ -190,6 +257,27 @@ export async function loadSettings(db: Db): Promise<KgSettings> {
     authority_name: s(doc.authority_name) || DEFAULT_SETTINGS.authority_name,
   }
 }
+
+async function mitarRows(db: Db, collection: string, period: string, match: Doc = {}): Promise<Doc[]> {
+  const p = monthToYYYYMM(period)
+  return db.collection(collection).aggregate([
+    { $match: match },
+    { $match: { $expr: { $and: [
+      { $eq: [yyyymmExprFromField('חודש_חישוב'), p] },
+      { $eq: [yyyymmExprFromField('חודש_תחולה'), p] },
+    ] } } },
+  ]).toArray()
+}
+
+/** זרם מתוך תיאור פיקוח באמח"י או תת-נושא במיתר ("גיל 3-4 מד", "עוזרות ממ"ד", "גננות ממלכתי"...) */
+export function streamOf(text: string): string {
+  const t = ` ${text.replace(/["'״׳]/g, '').replace(/[()\-]/g, ' ')} `
+  if (t.includes('חרדי')) return 'חרדי'
+  if (t.includes('ממלכתי דתי') || t.includes(' ממד ') || t.includes(' מד ')) return 'ממ"ד'
+  if (t.includes('ממלכתי') || t.includes(' ממ ')) return 'ממלכתי'
+  return ''
+}
+const mitarSpecial = (label: string) => /חמ|חנמ/.test(label.replace(/["'״׳]/g, ''))
 
 const round = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d
 
@@ -321,7 +409,7 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
     if (!k) {
       const a = amhiByMosad.get(code)
       k = {
-        mosad_code: code, mosad_name: s(a?.mosad_name), sug_hinuch: s(a?.sug_hinuch),
+        mosad_code: code, mosad_name: s(a?.mosad_name), sug_hinuch: s(a?.sug_hinuch), pikuach: s(a?.pikuach),
         itur_total: 0, itur_age3: 0, itur_age4: 0, itur_hova: 0, itur_other: 0,
         mazevet_total: 0, mazevet_trom: 0, mazevet_hova: 0,
         amhi_34: a ? n(a.assigned_34) : null, amhi_56: a ? n(a.assigned_56) : null,
@@ -435,6 +523,9 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
     }), marks, completion)
   const entitlement = deviationCheck.expected
 
+  // ── פירוט פערים ────────────────────────────────────────────────────────
+  const gapDetails = await buildGapDetails(db, period, sy, students, kindergartens, settings)
+
   return {
     period,
     school_year_start: sy,
@@ -444,6 +535,7 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
     kindergartens,
     errors_outside_itur: errorsOutsideItur,
     checks: { deviation: deviationCheck, completion: completionCheck },
+    gap_details: gapDetails,
     scope: {
       authority_code: auth.code,
       authority_name: auth.name,
@@ -491,6 +583,136 @@ export async function buildKgReport(db: Db, period: string): Promise<KgReport> {
         charge_amount: gy033.length === 0 ? null : teacherRows.reduce((t, r) => t + r.amount, 0),
         rows: teacherRows,
       },
+    },
+  }
+}
+
+// ─── פירוט פערים ───────────────────────────────────────────────────────────────
+
+async function buildGapDetails(
+  db: Db, period: string, sy: number, students: StudentCheck[], kindergartens: KgRow[], settings: KgSettings,
+): Promise<GapDetails> {
+  const kgByCode = new Map(kindergartens.map(k => [k.mosad_code, k]))
+  const amhiKgs = kindergartens.filter(k => k.in_amhi)
+  const streamKnown = amhiKgs.some(k => k.pikuach !== '')
+  const kgStream = (k: KgRow | undefined) => (streamKnown && k ? streamOf(k.pikuach) || k.pikuach : '')
+  const sugOf = (k: KgRow | undefined): 'רגיל' | 'מיוחד' => (k && isSpecialEd(k.sug_hinuch) ? 'מיוחד' : 'רגיל')
+  const birthYear = (d: string) => Number(d.slice(0, 4)) || 0
+
+  const [gy003Rows, gy019Rows, gy033Rows, aideRows] = await Promise.all([
+    mitarRows(db, 'GY003', period),
+    mitarRows(db, 'GY019', period),
+    mitarRows(db, 'GY033', period),
+    mitarRows(db, 'MUCARIM', period, { קוד_נושא: { $in: [settings.aide_topic, String(settings.aide_topic)] } }),
+  ])
+
+  // ── 1.1 לפי סוג חינוך × גיל × זרם ──
+  const streams = new Map<string, StreamRow>()
+  const cell = (sug: StreamRow['sug'], age: StreamRow['age'], stream: string) => {
+    const key = `${sug}|${age}|${stream}`
+    let r = streams.get(key)
+    if (!r) { r = { sug, age, stream, itur: 0, amhi: null, mitar: null, mitar_labels: [] }; streams.set(key, r) }
+    return r
+  }
+  for (const st of students) {
+    const k = kgByCode.get(st.mosad_code)
+    const y = birthYear(st.birth_date)
+    const age: StreamRow['age'] = st.age_group === 'גיל 3' || st.age_group === 'גיל 4' ? '3-4'
+      : st.age_group === 'חובה' || (y && y < sy - 5) ? '5-6' : 'מתחת ל-3'
+    cell(sugOf(k), age, kgStream(k)).itur++
+  }
+  for (const k of amhiKgs) {
+    if (k.amhi_34 !== null) { const c = cell(sugOf(k), '3-4', kgStream(k)); c.amhi = (c.amhi ?? 0) + k.amhi_34 }
+    if (k.amhi_56 !== null) { const c = cell(sugOf(k), '5-6', kgStream(k)); c.amhi = (c.amhi ?? 0) + k.amhi_56 }
+  }
+  const addMitar = (label: string, age: StreamRow['age'], value: number) => {
+    const c = cell(mitarSpecial(label) ? 'מיוחד' : 'רגיל', age, streamKnown ? streamOf(label) : '')
+    c.mitar = (c.mitar ?? 0) + value
+    if (!c.mitar_labels.includes(label)) c.mitar_labels.push(label)
+  }
+  for (const r of gy003Rows) {
+    const label = s(r['תאור_תת_נושא'])
+    if (/השלמה/.test(label)) continue
+    addMitar(label, '3-4', n(r['מספר_ילדים']))
+  }
+  for (const r of gy019Rows) addMitar(s(r['תאור_תת_נושא']), '5-6', n(r['מספר_ילדי_חובה']))
+  const ageOrder = { '3-4': 0, '5-6': 1, 'מתחת ל-3': 2 }
+  const streamRows = [...streams.values()].sort((a, b) =>
+    a.sug.localeCompare(b.sug, 'he') || ageOrder[a.age] - ageOrder[b.age] || a.stream.localeCompare(b.stream, 'he'))
+
+  // ── 1.1 גנים: איתור מול משובצים באמח"י ──
+  const kgDiffs: KgCountDiff[] = amhiKgs.flatMap(k => {
+    const i34 = k.itur_age3 + k.itur_age4
+    const i56 = k.itur_total - i34
+    const diff = k.itur_total - ((k.amhi_34 ?? 0) + (k.amhi_56 ?? 0))
+    if (i34 === (k.amhi_34 ?? 0) && i56 === (k.amhi_56 ?? 0)) return []
+    return [{ mosad_code: k.mosad_code, mosad_name: k.mosad_name, sug_hinuch: k.sug_hinuch, pikuach: k.pikuach,
+      itur_34: i34, amhi_34: k.amhi_34, itur_56: i56, amhi_56: k.amhi_56, diff }]
+  }).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff) || a.mosad_name.localeCompare(b.mosad_name, 'he'))
+
+  // ── 1.1 ילדים: סיבה לכל ילד ──
+  const issues: ChildIssue[] = []
+  for (const st of students) {
+    const base = { student_id: st.student_id, first_name: st.first_name, last_name: st.last_name, mosad_code: st.mosad_code,
+      mosad_name: st.mosad_name, birth_date: st.birth_date, age_group: st.age_group }
+    if (st.errors.length) issues.push({ ...base, reason: 'שגוי שיבוץ', not_budgeted: true, detail: `מופיע בקובץ השגויים — המשרד לא מתקצב: ${st.errors.join(' | ')}` })
+    if (st.age_group === 'אחר') {
+      const y = birthYear(st.birth_date)
+      if (!y) issues.push({ ...base, reason: 'אין תאריך לידה', not_budgeted: false, detail: 'אי אפשר לקבוע קבוצת גיל' })
+      else if (y > sy - 3) issues.push({ ...base, reason: 'מתחת לגיל 3', not_budgeted: true, detail: `שנת לידה ${y} — המשרד לא מתקצב ילדים מתחת לגיל 3` })
+      else issues.push({ ...base, reason: 'מעל גיל חובה', not_budgeted: false, detail: `שנת לידה ${y} — שנה נוספת בגן; נספר במשובצים 5-6 ובילדי החובה` })
+    }
+    if (st.status === 'לא במצבת') issues.push({ ...base, reason: 'לא במצבת', not_budgeted: false, detail: 'לא נמצא במצבת של החודש' })
+    if (st.status === 'במצבת בגן אחר') issues.push({ ...base, reason: 'במצבת בגן אחר', not_budgeted: false, detail: `רשום במצבת בסמל ${st.mazevet_mosad}` })
+  }
+  issues.sort((a, b) => Number(b.not_budgeted) - Number(a.not_budgeted) || a.reason.localeCompare(b.reason, 'he') || a.mosad_name.localeCompare(b.mosad_name, 'he'))
+
+  // ── 1.3 סייעת שנייה לכל סמל ──
+  const units = new Map<string, { units: number; name: string }>()
+  for (const r of aideRows) {
+    const code = s(r['סמל_מוסד'])
+    const u = units.get(code) ?? { units: 0, name: s(r['שם_מוסד']) }
+    u.units += n(r['מספר_יחידות'])
+    units.set(code, u)
+  }
+  const aideCodes = new Set([...kindergartens.filter(k => k.aide_eligible).map(k => k.mosad_code), ...[...units.entries()].filter(([, u]) => u.units > 0).map(([c]) => c)])
+  const statusOrder = { 'זכאי ולא מקבל': 0, 'מקבל ולא זכאי לפי אמח"י': 1, 'זכאי ומקבל': 2 }
+  const aide: AideRow[] = [...aideCodes].map(code => {
+    const k = kgByCode.get(code)
+    const u = units.get(code)
+    const eligible = !!k?.aide_eligible
+    const got = (u?.units ?? 0) > 0
+    return {
+      mosad_code: code, mosad_name: k?.mosad_name || u?.name || '', amhi_34: k?.amhi_34 ?? null,
+      mazevet_trom: k ? k.mazevet_trom : null, eligible, units: u?.units ?? 0,
+      status: eligible && !got ? 'זכאי ולא מקבל' : !eligible ? 'מקבל ולא זכאי לפי אמח"י' : 'זכאי ומקבל',
+    } as AideRow
+  }).sort((a, b) => statusOrder[a.status] - statusOrder[b.status] || a.mosad_name.localeCompare(b.mosad_name, 'he'))
+
+  // ── 1.2 גננות לפי זרם ──
+  const tStreams = new Map<string, TeacherStreamRow>()
+  const tRow = (stream: string) => {
+    let r = tStreams.get(stream)
+    if (!r) { r = { stream, required: null, actual: null, labels: [] }; tStreams.set(stream, r) }
+    return r
+  }
+  for (const k of amhiKgs) { const r = tRow(kgStream(k)); r.required = (r.required ?? 0) + 1 }
+  for (const g of gy033Rows) {
+    const label = s(g['תאור_תת_נושא'])
+    const reported = n(g['מספר_משרות_מדווחות'])
+    const hova = n(g['מספר_גננות_בגני_חובה'])
+    const r = tRow(streamKnown ? streamOf(label) : '')
+    r.actual = (r.actual ?? 0) + reported + (reported === 0 && hova === 0 ? Math.abs(n(g["סה'כ_גננותעדיפות"])) : 0)
+    r.labels.push(label)
+  }
+
+  return {
+    children: { stream_known: streamKnown, streams: streamRows, kindergartens: kgDiffs, students: issues },
+    aide,
+    teachers: {
+      stream_known: streamKnown,
+      streams: [...tStreams.values()].sort((a, b) => a.stream.localeCompare(b.stream, 'he')),
+      kindergartens: amhiKgs.map(k => ({ mosad_code: k.mosad_code, mosad_name: k.mosad_name, sug_hinuch: k.sug_hinuch, pikuach: k.pikuach })),
     },
   }
 }
