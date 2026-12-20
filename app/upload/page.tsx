@@ -53,8 +53,13 @@ const columnDefs: ColDef<ImportResult>[] = [
   },
 ];
 
+// The server proxy passes at most 10MB of request body (Next.js proxyClientMaxBodySize default)
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
 export default function UploadPage() {
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<'folder' | 'zip' | ''>('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [folderName, setFolderName] = useState<string>('');
   const [strategy, setStrategy] = useState<'skip' | 'replace'>('skip');
@@ -68,6 +73,10 @@ export default function UploadPage() {
     // Filter only CSV files
     const csvFiles = files.filter((f) => f.name.toLowerCase().endsWith('.csv'));
     setSelectedFiles(csvFiles);
+    setMode(csvFiles.length > 0 ? 'folder' : '');
+    setResults([]);
+    setErrorMsg('');
+    if (zipInputRef.current) zipInputRef.current.value = '';
     // Extract folder name from webkitRelativePath
     if (files.length > 0) {
       const firstPath = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
@@ -78,18 +87,37 @@ export default function UploadPage() {
     }
   };
 
+  // ZIP as received from the Ministry of Education — opened on the server
+  const handleZipChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const zips = Array.from(e.target.files ?? []).filter((f) => f.name.toLowerCase().endsWith('.zip'));
+    setSelectedFiles(zips);
+    setMode(zips.length > 0 ? 'zip' : '');
+    setFolderName(zips.length === 1 ? zips[0].name : zips.length > 1 ? `${zips.length} קבצי ZIP` : '');
+    setResults([]);
+    setErrorMsg('');
+    if (folderInputRef.current) folderInputRef.current.value = '';
+  };
+
   const handleClear = () => {
+    setMode('');
     setSelectedFiles([]);
     setFolderName('');
     setResults([]);
     setRunId('');
     setErrorMsg('');
     if (folderInputRef.current) folderInputRef.current.value = '';
+    if (zipInputRef.current) zipInputRef.current.value = '';
   };
+
+  const totalBytes = selectedFiles.reduce((t, f) => t + f.size, 0);
 
   const handleSubmit = async () => {
     if (selectedFiles.length === 0) {
-      setErrorMsg('יש לבחור תיקייה עם קבצי CSV');
+      setErrorMsg('יש לבחור תיקייה עם קבצי CSV או קובץ ZIP');
+      return;
+    }
+    if (totalBytes > MAX_UPLOAD_BYTES) {
+      setErrorMsg(`גודל ההעלאה ${(totalBytes / 1048576).toFixed(1)}MB חורג מהמגבלה של ${MAX_UPLOAD_BYTES / 1048576}MB — יש להעלות בכמה חלקים`);
       return;
     }
     setUploading(true);
@@ -127,53 +155,88 @@ export default function UploadPage() {
     <div>
       <div className="mb-8">
         <h1 className="text-2xl font-bold text-[#1f2328] mb-1">העלאת קבצים</h1>
-        <p className="text-[#636c76] text-sm">בחר תיקייה עם קבצי CSV ממשרד החינוך — כל הקבצים בתיקייה יעובדו אוטומטית</p>
+        <p className="text-[#636c76] text-sm">בחר תיקייה עם קבצי CSV, או קובץ ZIP כפי שמגיע ממשרד החינוך — כל קבצי ה-CSV יעובדו אוטומטית</p>
       </div>
 
       <div className="grid gap-6">
         {/* Folder selection */}
         <div className="bg-white border border-[#d1d9e0] rounded-xl p-6">
-          <h2 className="text-base font-semibold text-[#1f2328] mb-4">בחירת תיקייה</h2>
+          <h2 className="text-base font-semibold text-[#1f2328] mb-4">בחירת קבצים</h2>
 
-          {/* Drop zone / folder picker */}
-          <label
-            htmlFor="folder-input"
-            className="flex flex-col items-center justify-center w-full h-40 border-2 border-dashed border-[#d1d9e0]
-              rounded-xl cursor-pointer hover:border-[#0969da] hover:bg-[#f6f8fa] transition-all"
-          >
-            <div className="text-center">
-              <div className="text-4xl mb-2">📁</div>
-              {folderName ? (
-                <>
-                  <p className="text-[#0969da] font-semibold text-sm">{folderName}</p>
-                  <p className="text-[#636c76] text-xs mt-1">{selectedFiles.length} קבצי CSV נמצאו</p>
-                </>
-              ) : (
-                <>
-                  <p className="text-[#1f2328] text-sm font-medium">לחץ לבחירת תיקייה</p>
-                  <p className="text-[#636c76] text-xs mt-1">כל קבצי ה-CSV בתיקייה יטענו אוטומטית</p>
-                </>
-              )}
-            </div>
-            <input
-              id="folder-input"
-              ref={folderInputRef}
-              type="file"
-              accept=".csv"
-              // @ts-expect-error webkitdirectory not in standard types
-              webkitdirectory=""
-              multiple
-              onChange={handleFolderChange}
-              className="hidden"
-            />
-          </label>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Folder picker */}
+            <label
+              htmlFor="folder-input"
+              className={`flex flex-col items-center justify-center w-full h-40 border-2 border-dashed rounded-xl cursor-pointer
+                hover:border-[#0969da] hover:bg-[#f6f8fa] transition-all ${mode === 'folder' ? 'border-[#0969da] bg-[#f6f8fa]' : 'border-[#d1d9e0]'}`}
+            >
+              <div className="text-center">
+                <div className="text-4xl mb-2">📁</div>
+                {mode === 'folder' ? (
+                  <>
+                    <p className="text-[#0969da] font-semibold text-sm">{folderName}</p>
+                    <p className="text-[#636c76] text-xs mt-1">{selectedFiles.length} קבצי CSV נמצאו</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[#1f2328] text-sm font-medium">לחץ לבחירת תיקייה</p>
+                    <p className="text-[#636c76] text-xs mt-1">כל קבצי ה-CSV בתיקייה יטענו אוטומטית</p>
+                  </>
+                )}
+              </div>
+              <input
+                id="folder-input"
+                ref={folderInputRef}
+                type="file"
+                accept=".csv"
+                // @ts-expect-error webkitdirectory not in standard types
+                webkitdirectory=""
+                multiple
+                onChange={handleFolderChange}
+                className="hidden"
+              />
+            </label>
+
+            {/* ZIP picker */}
+            <label
+              htmlFor="zip-input"
+              className={`flex flex-col items-center justify-center w-full h-40 border-2 border-dashed rounded-xl cursor-pointer
+                hover:border-[#0969da] hover:bg-[#f6f8fa] transition-all ${mode === 'zip' ? 'border-[#0969da] bg-[#f6f8fa]' : 'border-[#d1d9e0]'}`}
+            >
+              <div className="text-center">
+                <div className="text-4xl mb-2">🗜️</div>
+                {mode === 'zip' ? (
+                  <>
+                    <p className="text-[#0969da] font-semibold text-sm">{folderName}</p>
+                    <p className="text-[#636c76] text-xs mt-1">הקבצים ייפתחו בשרת בזמן הייבוא</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[#1f2328] text-sm font-medium">לחץ לבחירת קובץ ZIP</p>
+                    <p className="text-[#636c76] text-xs mt-1">תיקייה מכווצת כפי שמגיעה ממשרד החינוך · אפשר כמה קבצים</p>
+                  </>
+                )}
+              </div>
+              <input
+                id="zip-input"
+                ref={zipInputRef}
+                type="file"
+                accept=".zip,application/zip,application/x-zip-compressed"
+                multiple
+                onChange={handleZipChange}
+                className="hidden"
+              />
+            </label>
+          </div>
 
           {/* File list preview */}
           {selectedFiles.length > 0 && (
             <div className="mt-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm text-[#636c76]">
-                  {selectedFiles.length} קבצים נבחרו מהתיקייה <strong className="text-[#1f2328]">{folderName}</strong>
+                  {mode === 'zip'
+                    ? <>{selectedFiles.length} קבצי ZIP נבחרו · {(totalBytes / 1048576).toFixed(1)}MB</>
+                    : <>{selectedFiles.length} קבצים נבחרו מהתיקייה <strong className="text-[#1f2328]">{folderName}</strong></>}
                 </span>
                 <button
                   onClick={handleClear}
@@ -208,7 +271,7 @@ export default function UploadPage() {
                 { name: 'SHARATIM', note: 'שרתים מזכירים — קוד_נושא, חודש_חישוב, חודש_תחולה, הפרש_מחושב, סמל_מוסד, שם_מוסד' },
                 { name: 'YADANIIM', note: 'ידניים — קוד_נושא, חודש_חישוב, חודש_תחולה, סכום_מחושב, סמל_מוסד, שם_מוסד' },
               ]}
-              extra="שם הקובץ (ללא סיומת) חייב להתאים לשם הקולקשן. לדוגמה: CHESHBONIT.csv → קולקשן CHESHBONIT."
+              extra="שם הקובץ (ללא סיומת) חייב להתאים לשם הקולקשן. לדוגמה: CHESHBONIT.csv → קולקשן CHESHBONIT. קובץ ZIP נפתח בשרת: כל קבצי ה-CSV שבו (גם בתיקיות פנימיות וב-ZIP פנימי אחד) מיובאים באותו אופן."
             />
           </div>
           <p className="text-sm text-[#636c76] mb-3">טיפול בקבצים שכבר יובאו בעבר:</p>
@@ -255,15 +318,15 @@ export default function UploadPage() {
             {uploading ? (
               <>
                 <span className="animate-spin inline-block">⏳</span>
-                <span>מייבא {selectedFiles.length} קבצים...</span>
+                <span>{mode === 'zip' ? `פותח ומייבא ${selectedFiles.length} קבצי ZIP...` : `מייבא ${selectedFiles.length} קבצים...`}</span>
               </>
             ) : (
               <>
                 <span>📤</span>
                 <span>
                   {selectedFiles.length > 0
-                    ? `יבא ${selectedFiles.length} קבצים`
-                    : 'בחר תיקייה תחילה'}
+                    ? (mode === 'zip' ? `יבא ${selectedFiles.length} קבצי ZIP` : `יבא ${selectedFiles.length} קבצים`)
+                    : 'בחר תיקייה או ZIP תחילה'}
                 </span>
               </>
             )}
