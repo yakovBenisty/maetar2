@@ -1,25 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/mongo';
+import { resolveSeif, type MosadData, type NoseData } from '@/lib/command-seif';
+import {
+  BALANCING_COLLECTION, matchTopic, monthKey, selectSourceRows, selectYadaniRows, type BalancingRow,
+} from '@/lib/balancing';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-interface NoseData {
-  code: string | number;
-  name?: string;
-  table_type?: string;       // 'שונות' | 'מוסדות'
-  direction?: string;        // 'חובה' | 'זכות'
-  seif?: string | number;    // סעיף ישיר לנושאי שונות
-  mosad_col_name?: string;   // שם שדה ב-MOSDOT לנושאי מוסדות
-  seif_hova?: string | number | null;  // legacy fallback
-  seif_zhut?: string | number | null;  // legacy fallback
-  [key: string]: unknown;
-}
-
-interface MosadData {
-  code: string | number;
-  name?: string;
-  [key: string]: unknown;
-}
 
 interface CheshbonitDoc {
   קוד_נושא?: string | number;
@@ -58,6 +44,9 @@ interface CommandEntry {
   seif_hova: string | null;
   seif_zhut: string | null;
   תקופה: 'ראשונה' | 'שנייה';
+  סוג_שורה?: 'איזון';
+  balancing_id?: string;
+  balancing_reason?: string;
   created_at: Date;
 }
 
@@ -66,6 +55,7 @@ interface ComparisonEntry {
   invoiceTotal: number;
   baseTotal: number;
   yadaniTotal: number;
+  balancingTotal: number;
   matched: boolean;
   matchType: 'base' | 'base+yadani' | 'none';
 }
@@ -83,13 +73,6 @@ interface RejectedEntry {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function monthKey(d: Date | string | null | undefined): string {
-  if (!d) return '';
-  const dt = d instanceof Date ? d : new Date(d);
-  if (isNaN(dt.getTime())) return String(d);
-  return `${dt.getUTCMonth() + 1}/${dt.getUTCFullYear()}`;
-}
-
 function lastDayOfMonth(d: Date | string | null | undefined): Date {
   if (!d) return new Date();
   const dt = d instanceof Date ? d : new Date(d);
@@ -100,47 +83,6 @@ function isBefore(tchula: Date | string | null, splitDate: Date): boolean {
   if (!tchula) return true;
   const dt = tchula instanceof Date ? tchula : new Date(tchula);
   return dt < splitDate;
-}
-
-// מיפוי שמות עמודות עבריים (כפי שמגיעים מ-Excel/Google Sheets) לשמות שדות ב-MongoDB
-const HEBREW_COL_TO_FIELD: Record<string, string> = {
-  'ניהול עצמי': 'nihul_atsmi',
-  'הזנה':       'hazana',
-  'קרב':        'krav',
-  'שכר':        'sachar',
-  'סעיף זכות':  'seif_zhut',
-  'סעיף חובה':  'seif_hova',
-  'פרויקטים':   'projects',
-};
-
-// פתרון סעיף לפי כיוון + סוג נושא
-function resolveSeif(
-  nose: NoseData,
-  mosad: MosadData | null,
-  isDebit: boolean,
-  logs?: LogEntry[],
-  context?: string
-): { hova: string | null; zhut: string | null; colName: string } | null {
-  if (nose.table_type === 'שונות') {
-    const seif = nose.seif != null && nose.seif !== '' ? String(nose.seif) : null;
-    if (!seif) return null;
-    return isDebit ? { hova: seif, zhut: null, colName: 'seif' } : { hova: null, zhut: seif, colName: 'seif' };
-  }
-
-  // מוסדות: תרגם שם עמודה עברי לשם שדה MongoDB, אחרת fallback לפי כיוון
-  const rawCol = nose.mosad_col_name?.trim() || '';
-  const colName = HEBREW_COL_TO_FIELD[rawCol] || rawCol || (isDebit ? 'seif_hova' : 'seif_zhut');
-
-  if (!mosad) return null;
-  const val = mosad[colName];
-  if (val === null || val === undefined || val === '') {
-    if (logs && context) {
-      logs.push({ type: 'error', קוד_נושא: context, message: `סעיף חסר | עמודה: ${rawCol} (שדה: ${colName})` });
-    }
-    return null;
-  }
-  const seif = String(val);
-  return isDebit ? { hova: seif, zhut: null, colName } : { hova: null, zhut: seif, colName };
 }
 
 // קיבוץ שורות פירוט לפי (סמל_מוסד + חודש_תחולה)
@@ -183,13 +125,15 @@ export async function POST(req: NextRequest) {
     const startedAt = new Date();
 
     // טעינת כל הנתונים
-    const [noseme, mosdot, cheshbonit, mucarim, sharatim, yadaniim] = await Promise.all([
+    const [noseme, mosdot, cheshbonit, mucarim, sharatim, yadaniim, balancingRows] = await Promise.all([
       db.collection('NOSEME').find({}).toArray() as unknown as Promise<NoseData[]>,
       db.collection('MOSDOT').find({}).toArray() as unknown as Promise<MosadData[]>,
       db.collection('CHESHBONIT').find({ חודש_חישוב: calcDate }).toArray() as unknown as Promise<CheshbonitDoc[]>,
       db.collection('MUCARIM').find({ חודש_חישוב: calcDate }).toArray() as unknown as Promise<DetailDoc[]>,
       db.collection('SHARATIM').find({ חודש_חישוב: calcDate }).toArray() as unknown as Promise<DetailDoc[]>,
       db.collection('YADANIIM').find({ חודש_חישוב: calcDate }).toArray() as unknown as Promise<DetailDoc[]>,
+      // שורות איזון קבועות של חודש החישוב (נוספו ידנית עם מסמך הסבר) — נכללות בכל הרצה
+      db.collection(BALANCING_COLLECTION).find({ calc_month: calcDate, deleted_at: null }).toArray() as unknown as Promise<BalancingRow[]>,
     ]);
 
     // מפות
@@ -204,7 +148,7 @@ export async function POST(req: NextRequest) {
     const rejected: RejectedEntry[] = [];
 
     // טבלת השוואה: קוד → { invoiceTotal, baseTotal, yadaniTotal }
-    const compMap: Record<string, { invoiceTotal: number; baseTotal: number; yadaniTotal: number }> = {};
+    const compMap: Record<string, { invoiceTotal: number; baseTotal: number; yadaniTotal: number; balancingTotal: number }> = {};
 
     // ─── לולאה ראשית: כל שורת חשבונית ────────────────────────────────────────
     for (const inv of cheshbonit) {
@@ -215,7 +159,7 @@ export async function POST(req: NextRequest) {
       if (!code || hefresh === 0) continue;
 
       // עדכון טבלת השוואה - חלק חשבונית
-      if (!compMap[code]) compMap[code] = { invoiceTotal: 0, baseTotal: 0, yadaniTotal: 0 };
+      if (!compMap[code]) compMap[code] = { invoiceTotal: 0, baseTotal: 0, yadaniTotal: 0, balancingTotal: 0 };
       compMap[code].invoiceTotal += hefresh;
 
       // בדיקת נושא
@@ -272,29 +216,16 @@ export async function POST(req: NextRequest) {
       // ═══ מוסדות ══════════════════════════════════════════════════════════════
       if (tableType === 'מוסדות') {
 
-        // שלב 1: חפש במוכרים לפי נושא + חודש_תחולה (סנן הפרש_מחושב = 0)
-        const mucarimRows = mucarim.filter(
-          (r) => String(r['קוד_נושא'] ?? '') === code &&
-                 monthKey(r['חודש_תחולה']) === tchulaKey &&
-                 Number(r['הפרש_מחושב'] ?? 0) !== 0
+        // שלב 1+2: מוכרים, אחרת שרתים (שורות עם הפרש_מחושב = 0 לא נחשבות)
+        const { rows: sourceRows, sourceName } = selectSourceRows(mucarim, sharatim, code, tchulaKey);
+
+        // שורות איזון קבועות לנושא + חודש התחולה
+        const balRows = balancingRows.filter(
+          (b) => String(b['קוד_נושא']) === code && monthKey(b['חודש_תחולה']) === tchulaKey
         );
-        let sourceRows = mucarimRows;
-        let sourceName = 'מוכרים';
+        const balSum = balRows.reduce((s, b) => s + Number(b['סכום'] ?? 0), 0);
 
-        if (sourceRows.length === 0) {
-          // שלב 2: חפש בשרתים (סנן הפרש_מחושב = 0)
-          const sharatimRows = sharatim.filter(
-            (r) => String(r['קוד_נושא'] ?? '') === code &&
-                   monthKey(r['חודש_תחולה']) === tchulaKey &&
-                   Number(r['הפרש_מחושב'] ?? 0) !== 0
-          );
-          if (sharatimRows.length > 0) {
-            sourceRows = sharatimRows;
-            sourceName = 'שרתים מזכירים';
-          }
-        }
-
-        if (sourceRows.length === 0) {
+        if (sourceRows.length === 0 && balRows.length === 0) {
           logs.push({ type: 'error', קוד_נושא: code, message: `נושא ${noseName} (${code}) חודש ${tchulaKey} לא נמצא במוכרים ולא בשרתים` });
           rejected.push({ קוד_נושא: code, reason: `לא נמצא במוכרים/שרתים לחודש ${tchulaKey}` });
           continue;
@@ -302,43 +233,44 @@ export async function POST(req: NextRequest) {
 
         const sourceSum = sourceRows.reduce((s, r) => s + Number(r['הפרש_מחושב'] ?? 0), 0);
 
-        // עדכון השוואה - חלק בסיס
-        compMap[code].baseTotal += sourceSum;
-
-        // התאמה מדויקת לחלוטין בין חשבונית לקולקשני הפירוט — אין יותר טולרנס
-        // של ₪1. שיורית קטנה (0.005) משמשת אך ורק נגד רעש floating-point,
-        // לא כסטייה כספית מותרת. נושא שלא תואם בדיוק נופל ל"לא התאים" ונדחה.
-        const tolerance = 0.005;
-
-        if (Math.abs(hefresh - sourceSum) <= tolerance) {
-          // התאמה מלאה
-          _buildCommands(sourceRows, [], nose, code, noseName, isDebit, mosdotMap, splitDate,
-            runId, calcDate, splitDate, valueDate, commands, rejected, logs);
-          continue;
-        }
-
-        // שלב 3: הפרש - בדוק ידניים (סנן סכום_מחושב = 0)
-        const yadanimRows = yadaniim.filter(
-          (r) => String(r['קוד_נושא'] ?? '') === code &&
-                 monthKey(r['חודש_תחולה']) === tchulaKey &&
-                 Number(r['סכום_מחושב'] ?? 0) !== 0
-        );
+        // שלב 3: ידניים (סנן סכום_מחושב = 0)
+        const yadanimRows = selectYadaniRows(yadaniim, code, tchulaKey);
         const yadanimSum = yadanimRows.reduce((s, r) => s + Number(r['סכום_מחושב'] ?? 0), 0);
 
-        // עדכון השוואה - חלק ידני
-        compMap[code].yadaniTotal += yadanimSum;
+        // עדכון השוואה
+        compMap[code].baseTotal += sourceSum;
+        compMap[code].balancingTotal += balSum;
 
-        if (Math.abs(hefresh - (sourceSum + yadanimSum)) <= tolerance) {
-          // התאמה עם ידניים
-          logs.push({ type: 'info', קוד_נושא: code, message: `נושא ${noseName} (${code}) חודש ${tchulaKey} | התאמה עם ידניים | ${sourceName}: ${sourceSum.toFixed(2)} | ידניים: ${yadanimSum.toFixed(2)}` });
-          _buildCommands(sourceRows, yadanimRows, nose, code, noseName, isDebit, mosdotMap, splitDate,
+        // התאמה מדויקת לחלוטין בין חשבונית לקולקשני הפירוט (+ שורות איזון אם יש) — אין טולרנס
+        // כספי; שיורית של 0.005 נגד רעש floating-point בלבד. נושא שלא תואם בדיוק נדחה.
+        const match = matchTopic(hefresh, sourceSum, yadanimSum, balSum);
+        if (match === 'base+yadani' || match === 'base+yadani+bal') compMap[code].yadaniTotal += yadanimSum;
+
+        if (match !== 'none') {
+          const useYadani = match === 'base+yadani' || match === 'base+yadani+bal';
+          if (useYadani) {
+            logs.push({ type: 'info', קוד_נושא: code, message: `נושא ${noseName} (${code}) חודש ${tchulaKey} | התאמה עם ידניים | ${sourceName}: ${sourceSum.toFixed(2)} | ידניים: ${yadanimSum.toFixed(2)}` });
+          }
+          if (balRows.length > 0) {
+            logs.push({ type: 'info', קוד_נושא: code, message: `נושא ${noseName} (${code}) חודש ${tchulaKey} | התאמה עם ${balRows.length} שורות איזון | ${sourceName}: ${sourceSum.toFixed(2)} | שורות איזון: ${balSum.toFixed(2)} | חשבונית: ${hefresh.toFixed(2)}` });
+          }
+          _buildCommands(sourceRows, useYadani ? yadanimRows : [], nose, code, noseName, isDebit, mosdotMap, splitDate,
             runId, calcDate, splitDate, valueDate, commands, rejected, logs);
+          _buildBalancingCommands(balRows, nose, code, noseName, isDebit, mosdotMap, splitDate,
+            runId, calcDate, valueDate, commands, rejected, logs);
           continue;
         }
 
         // לא התאים
+        if (balRows.length > 0) {
+          // שורות האיזון לא סוגרות את הנושא (למשל קובץ הפירוט נטען מחדש וכבר כולל את המוסד) — נדרשת החלטה
+          logs.push({ type: 'warning', קוד_נושא: code, message: `שורות איזון לא מאזנות | נושא ${noseName} (${code}) חודש ${tchulaKey} | חשבונית: ${hefresh.toFixed(2)} | ${sourceName}: ${sourceSum.toFixed(2)} | ידניים: ${yadanimSum.toFixed(2)} | שורות איזון: ${balSum.toFixed(2)}` });
+          logs.push({ type: 'error', קוד_נושא: code, message: `>>> לא נוצרה פקודה לנושא ${noseName} חודש ${tchulaKey} - שורות האיזון כבר לא מאזנות את הנושא. נדרשת החלטה: לעדכן או למחוק את שורות האיזון <<<` });
+          rejected.push({ קוד_נושא: code, reason: `שורות איזון לא מאזנות לחודש ${tchulaKey}: חשבונית=${hefresh.toFixed(2)}, ${sourceName}=${sourceSum.toFixed(2)}, ידניים=${yadanimSum.toFixed(2)}, איזון=${balSum.toFixed(2)} — נדרשת החלטה` });
+          continue;
+        }
         logs.push({ type: 'warning', קוד_נושא: code, message: `חוסר התאמה | נושא ${noseName} (${code}) חודש ${tchulaKey} | חשבונית: ${hefresh.toFixed(2)} | ${sourceName}: ${sourceSum.toFixed(2)} | ידניים: ${yadanimSum.toFixed(2)} | הפרש שנותר: ${(hefresh - sourceSum - yadanimSum).toFixed(2)}` });
-        logs.push({ type: 'error', קוד_נושא: code, message: `>>> לא נוצרה פקודה לנושא ${noseName} חודש ${tchulaKey} - יש לבדוק <<<` });
+        logs.push({ type: 'error', קוד_נושא: code, message: `>>> לא נוצרה פקודה לנושא ${noseName} חודש ${tchulaKey} - יש לבדוק (אפשר להשלים בלשונית "שורות איזון") <<<` });
         rejected.push({ קוד_נושא: code, reason: `חוסר התאמה לחודש ${tchulaKey}: חשבונית=${hefresh.toFixed(2)}, ${sourceName}=${sourceSum.toFixed(2)}, ידניים=${yadanimSum.toFixed(2)}` });
 
       } else {
@@ -359,8 +291,8 @@ export async function POST(req: NextRequest) {
     // ─── השוואה ───────────────────────────────────────────────────────────────
     const comparison: ComparisonEntry[] = Object.entries(compMap).map(([code, c]) => {
       let matchType: 'base' | 'base+yadani' | 'none' = 'none';
-      if (Math.abs(c.invoiceTotal - c.baseTotal) <= 0.005) matchType = 'base';
-      else if (Math.abs(c.invoiceTotal - (c.baseTotal + c.yadaniTotal)) <= 0.005) matchType = 'base+yadani';
+      if (Math.abs(c.invoiceTotal - c.baseTotal - c.balancingTotal) <= 0.005) matchType = 'base';
+      else if (Math.abs(c.invoiceTotal - (c.baseTotal + c.yadaniTotal + c.balancingTotal)) <= 0.005) matchType = 'base+yadani';
       return { קוד_נושא: code, ...c, matched: matchType !== 'none', matchType };
     });
 
@@ -569,6 +501,67 @@ function _buildCommands(
       seif_hova: seif.hova,
       seif_zhut: seif.zhut,
       תקופה: period,
+      created_at: new Date(),
+    });
+  }
+}
+
+// ─── פקודות משורות איזון ──────────────────────────────────────────────────────
+// כל שורת איזון היא שורת פקודה נפרדת (לא מתאחדת עם שורות הפירוט של אותו מוסד).
+// כיוון: כמו כל שורה של הנושא — נושא זכות: זכות = סכום; נושא חובה: חובה = סכום * -1.
+// סעיף: הסעיף שהמשתמש בחר בשורה, אחרת סעיף המוסד לפי הנושא.
+function _buildBalancingCommands(
+  balRows: BalancingRow[],
+  nose: NoseData,
+  code: string,
+  noseName: string,
+  isDebit: boolean,
+  mosdotMap: Record<string, MosadData>,
+  splitDate: Date,
+  runId: string,
+  calcDate: Date,
+  valueDate: Date,
+  commands: CommandEntry[],
+  rejected: RejectedEntry[],
+  logs: LogEntry[]
+) {
+  for (const b of balRows) {
+    const mosadId = String(b['סמל_מוסד']);
+    const mosadData = mosdotMap[mosadId] ?? null;
+    let seif: { hova: string | null; zhut: string | null } | null = null;
+    if (b.seif_override) {
+      seif = isDebit ? { hova: b.seif_override, zhut: null } : { hova: null, zhut: b.seif_override };
+    } else {
+      seif = resolveSeif(nose, mosadData, isDebit, logs, code);
+    }
+    if (!seif) {
+      logs.push({ type: 'error', קוד_נושא: code, message: `שורת איזון ללא סעיף | מוסד ${mosadId} ${mosadData ? '' : '(לא קיים בטבלת מוסדות) '}| נושא ${noseName} — יש לבחור סעיף בשורת האיזון` });
+      rejected.push({ קוד_נושא: code, reason: `שורת איזון ללא סעיף למוסד ${mosadId}` });
+      continue;
+    }
+
+    const amount = Number(b['סכום'] ?? 0);
+    const tchula = b['חודש_תחולה'];
+    const mosadName = String(b['שם_מוסד'] || mosadData?.name || '');
+    commands.push({
+      run_id: runId,
+      calc_month: calcDate,
+      split_month: splitDate,
+      קוד_נושא: code,
+      שם_נושא: noseName,
+      table_type: String(nose.table_type ?? ''),
+      סמל_מוסד: mosadId,
+      שם_מוסד: mosadName,
+      תיאור: `שורת איזון | ${noseName} | ${code} | ${mosadName} | ${monthKey(tchula)}`,
+      חודש_תחולה: tchula,
+      תאריך_ערך: valueDate,
+      ...(isDebit ? { סכום_חובה: amount * -1 } : { סכום_זכות: amount }),
+      seif_hova: seif.hova,
+      seif_zhut: seif.zhut,
+      תקופה: isBefore(tchula, splitDate) ? 'ראשונה' : 'שנייה',
+      סוג_שורה: 'איזון',
+      balancing_id: String(b._id),
+      balancing_reason: b.reason,
       created_at: new Date(),
     });
   }
