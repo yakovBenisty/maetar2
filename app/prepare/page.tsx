@@ -12,6 +12,7 @@ import {
   footerRowStyle, footerRowHeight,
 } from '@/app/components/tableSummary';
 import { useColumnVisibility, ColumnPickerButton } from '@/app/components/columnPicker';
+import BalancingPanel from './BalancingPanel';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -74,6 +75,7 @@ const RESULT_TABS = [
   { key: 'period2', label: 'פקודות תקופה שנייה' },
   { key: 'logs', label: 'לוג שגיאות' },
   { key: 'rejected', label: 'לא נקלטו' },
+  { key: 'balancing', label: 'שורות איזון' },
 ] as const;
 
 function formatCurrency(amount: number): string {
@@ -109,6 +111,13 @@ const commandColDefs: ColDef[] = [
     valueFormatter: (p: { value: unknown }) => formatDateDMY(p.value),
   },
   { field: 'תיאור', headerName: 'תיאור', flex: 2, minWidth: 200 },
+  {
+    field: 'סוג_שורה',
+    headerName: 'סוג שורה',
+    width: 100,
+    cellRenderer: (p: { value: unknown }) =>
+      p.value === 'איזון' ? <span style={{ color: '#9a6700', fontWeight: 600 }}>שורת איזון</span> : '',
+  },
   { field: 'קוד_נושא', headerName: 'אסמכתא ראשית', width: 120 },
   { field: 'סמל_מוסד', headerName: 'אסמכתא משנית', width: 120 },
   {
@@ -400,6 +409,12 @@ export default function PreparePage() {
       const res = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
       const data = await res.json() as ProcessResult;
       if (data.ok) {
+        // חודש החישוב של הריצה — נדרש ללשונית שורות האיזון
+        const run = pastRuns.find((r) => r.run_id === runId);
+        const [mm, yyyy] = (run?.calc_month_display ?? '').split('/');
+        if (mm && yyyy) setCalcMonth(`${yyyy}-${mm}`);
+        const [sm, sy] = (run?.split_month_display ?? '').split('/');
+        if (sm && sy) setSplitMonth(`${sy}-${sm}`);
         setResult(data);
         setPhase('results');
         setResultTab('summary');
@@ -411,9 +426,9 @@ export default function PreparePage() {
     } finally {
       setRestoringId(null);
     }
-  }, []);
+  }, [pastRuns]);
 
-  const handleProcess = useCallback(async () => {
+  const handleProcess = useCallback(async (keepTab?: boolean) => {
     if (!calcMonth && !splitMonth && !valueDate) {
       setErrorMsg('יש לבחור חודש חישוב, חודש פיצול ותאריך ערך');
       return;
@@ -444,7 +459,7 @@ export default function PreparePage() {
       setResult(data);
       if (data.ok) {
         setPhase('results');
-        setResultTab('summary');
+        if (!keepTab) setResultTab('summary');
       } else {
         setErrorMsg(data.error ?? 'שגיאה בעיבוד');
       }
@@ -511,7 +526,7 @@ export default function PreparePage() {
           {/* Submit */}
           <div className="flex items-center gap-4">
             <button
-              onClick={handleProcess}
+              onClick={() => handleProcess()}
               disabled={processing || !calcMonth || !splitMonth}
               className="px-6 py-2.5 bg-[#1f883d] hover:bg-[#1a7f37] disabled:opacity-50 disabled:cursor-not-allowed
                 text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-2"
@@ -579,6 +594,7 @@ export default function PreparePage() {
               <h2 className="text-lg font-semibold text-[#1f2328]">תוצאות עיבוד</h2>
               <p className="text-xs text-[#636c76]">מזהה ריצה: {result.runId}</p>
             </div>
+            {errorMsg && <p className="text-[#cf222e] text-sm">{errorMsg}</p>}
           </div>
 
           {/* Result tabs */}
@@ -855,6 +871,14 @@ export default function PreparePage() {
                     />
                   </div>
                 </>
+              )}
+
+              {resultTab === 'balancing' && (
+                <BalancingPanel
+                  calcMonth={calcMonth}
+                  onRerun={() => handleProcess(true)}
+                  rerunning={processing}
+                />
               )}
             </div>
           </div>
