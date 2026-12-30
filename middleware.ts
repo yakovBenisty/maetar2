@@ -11,7 +11,9 @@ export default auth((req) => {
     pathname.startsWith('/login') ||
     pathname.startsWith('/api/auth') ||
     // קריאת מכונה-למכונה מה-relay ברשת הרשות — ללא session משתמש; מאובטחת בטוקן סודי בתוך ה-route עצמו.
-    pathname.startsWith('/api/mitar-sync/ingest');
+    pathname.startsWith('/api/mitar-sync/ingest') ||
+    // קריאה בלבד מ-Google Sheets (google-sheets/master-sheet.gs) — מאובטחת בטוקן סודי בתוך ה-route.
+    pathname === '/api/sheets/query';
 
   if (!isLoggedIn && !isPublic) {
     return Response.redirect(new URL('/login', req.url));
