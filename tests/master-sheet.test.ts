@@ -12,6 +12,7 @@ function a1(ref: string): [number, number] {
 class FakeSheet {
   cells = new Map<string, Cell>();
   writes = 0;
+  log: string[] = [];
   maxRows: number;
   constructor(maxRows = 1000) { this.maxRows = maxRows; }
   get(r: number, c: number) { return this.cells.get(`${r},${c}`) ?? ''; }
@@ -34,9 +35,9 @@ class FakeSheet {
       setValues: (v: Cell[][]) => {
         assert.equal(v.length, h); v.forEach((row) => assert.equal(row.length, w));
         assert.ok(r + h - 1 <= this.maxRows, 'write past the end');
-        this.writes++; v.forEach((row, i) => row.forEach((x, j) => this.cells.set(`${r + i},${c + j}`, x))); return range;
+        this.writes++; this.log.push(`write ${r},${c}`); v.forEach((row, i) => row.forEach((x, j) => this.cells.set(`${r + i},${c + j}`, x))); return range;
       },
-      clearContent: () => { this.writes++; for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) this.cells.delete(`${r + i},${c + j}`); return range; },
+      clearContent: () => { this.writes++; this.log.push(`clear ${r},${c} ${h}x${w}`); for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) this.cells.delete(`${r + i},${c + j}`); return range; },
       setFontWeight: () => range, setNumberFormat: () => range, setDataValidation: () => range,
     };
     return range;
@@ -102,6 +103,7 @@ test('update replaces the table, removes stale rows and leaves neighbouring cell
   const { call, results } = setup([{ enabled: 'כן', sheet: s }], ok([[50, '2026-01-01', '2025-12-01', 643]]));
   call('updateAllProjects');
   assert.deepEqual(s.read('B4', 4, 4), [COLS, [50, '2026-01-01', '2025-12-01', 643], ['', '', '', ''], ['', '', '', '']]);
+  assert.deepEqual(s.log, ['clear 4,2 4x4', 'write 4,2']);
   assert.equal(s.get(3, 2), '=SUM(B5:B)');
   assert.equal(s.get(5, 7), 'הערה שלי');
   assert.deepEqual(results()[0], ['פרויקט 0', 'A1 → B4', 3, 1, 600, 50, -550, 'עודכן']);

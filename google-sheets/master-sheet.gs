@@ -169,15 +169,14 @@ function compareTable_(sheet, target, result) {
   };
 }
 
-/** Writes the new table, then clears what is left of a longer previous one, in this table's columns only. */
+/** Deletes the whole previous table, in this table's columns only, and then writes the new one. */
 function writeTable_(sheet, table) {
   const width = table.columns.length;
   const values = [table.columns].concat(table.rows.map(function (r) { return r.map(asText_); }));
+  sheet.getRange(table.row, table.col, table.oldRowCount + 1, width).clearContent();
   const missing = table.row + values.length - 1 - sheet.getMaxRows();
   if (missing > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missing);
   sheet.getRange(table.row, table.col, values.length, width).setValues(values);
-  const leftover = table.oldRowCount - table.rows.length;
-  if (leftover > 0) sheet.getRange(table.row + values.length, table.col, leftover, width).clearContent();
 }
 
 /** Text from the data must never be read as a formula. */
