@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole, canManageSettlement } from '@/lib/settlement-auth';
+import { extraParamFields, validateParamsBody, type ParamsBody } from '@/lib/project-params';
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -26,20 +27,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!canManageSettlement(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const { id } = await params;
-  const body = await req.json() as {
-    overhead_pct: number;
-    advance_pct: number;
-    effective_from: string;
-    rashut_split_type?: 'percentage' | 'fixed';
-    rashut_split_value?: number;
-  };
+  const body = await req.json() as ParamsBody;
 
-  if (body.overhead_pct == null || body.advance_pct == null || !body.effective_from) {
-    return NextResponse.json({ ok: false, error: 'שדות חובה חסרים' }, { status: 400 });
-  }
-  if (body.rashut_split_type && !['percentage', 'fixed'].includes(body.rashut_split_type)) {
-    return NextResponse.json({ ok: false, error: 'סוג התפלגות לא תקין' }, { status: 400 });
-  }
+  const invalid = validateParamsBody(body);
+  if (invalid) return NextResponse.json({ ok: false, error: invalid }, { status: 400 });
 
   const db = await getDb();
   const project = await db.collection('PROJECTS').findOne({ _id: new ObjectId(id) }, { projection: { status: 1 } });
@@ -52,6 +43,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     overhead_pct: Number(body.overhead_pct),
     advance_pct: Number(body.advance_pct),
     ...(body.rashut_split_type ? { rashut_split_type: body.rashut_split_type, rashut_split_value: Number(body.rashut_split_value) || 0 } : {}),
+    ...extraParamFields(body),
     effective_from: new Date(body.effective_from),
     created_at: new Date(),
     created_by: session?.user?.email ?? '',

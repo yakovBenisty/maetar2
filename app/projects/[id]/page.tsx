@@ -5,7 +5,29 @@ import { useParams, useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import ExpenseUpload, { type ExpenseKind } from '@/app/components/ExpenseUpload';
+import IncomeByMonth, { type IncomeMonthsData } from '@/app/components/IncomeByMonth';
 import MultiSelectSearch from '@/app/components/MultiSelectSearch';
+
+type ReservationsMode = 'expense' | 'deduct';
+
+/** ההגדרות שבשלוש תבניות הגיליונות. overhead ריק = בגיליון לא מוגדר שיעור, ויש להזין ידנית. */
+const PARAM_PRESETS: { label: string; overhead: string | null; rashutOverhead: string; mode: ReservationsMode; deduct: string }[] = [
+  { label: 'ניצנים', overhead: '10', rashutOverhead: '10', mode: 'expense', deduct: '100' },
+  { label: 'קייטנות', overhead: '7', rashutOverhead: '0', mode: 'expense', deduct: '100' },
+  { label: 'בי"ס של החופש', overhead: null, rashutOverhead: '10', mode: 'deduct', deduct: '50' },
+];
+
+const KIND_LABELS: Record<ExpenseKind, string> = {
+  operator_expense: 'הוצאות מפעיל',
+  rashut_expense: 'הוצאות רשות',
+  reservation: 'שיריונים',
+  parent_payment: 'כספי הורים',
+};
+
+interface CategoryTotal { kind: ExpenseKind; category: string; total: number; rows: number }
+
+/** שיריונים שקוזזו בפועל; בדוחות שנשמרו לפני הוספת הפרמטר קוזז הסכום המלא. */
+const deductedReservations = (b: Breakdown): number => b.reservationsDeducted ?? n0(b.reservationsTotal);
 
 type ModelType = 'self' | 'operator' | 'joint';
 
@@ -51,6 +73,11 @@ interface Breakdown {
   ministryDeductionsTotal?: number;
   operatorExecutionOpeningTotal?: number;
   executionTotal?: number;
+  rashutOverheadPct?: number;
+  rashutOverheadAmount?: number;
+  reservationsMode?: ReservationsMode;
+  reservationsInExecution?: number;
+  reservationsDeducted?: number;
   receivablePending?: number;
   // שדות של דוח שיובא מההיסטוריה (source='legacy_import') — מבנה הגיליון המקורי
   executionAndOverheadTotal?: number | null;
@@ -63,23 +90,10 @@ interface IncomeInfo {
   unavailableTopics: { code: string; file: string | null; generalInvoiceTotal: number }[];
 }
 
-interface ReconRow {
-  code: string;
-  name: string;
-  direction: string;
-  file: string | null;
-  fileSource: 'mapping' | 'auto' | 'none';
-  invoices: number;
-  manualAdvance: number;
-  invoicesTotal: number;
-  detail: number | null;
-  diff: number | null;
-}
-
 interface IncomeExtra {
   mode: 'all' | 'institutions';
   mosadCodes: string[];
-  reconciliation: { rows: ReconRow[]; invoicesTotal: number; detailTotal: number; diffTotal: number; incomplete: boolean } | null;
+  months: IncomeMonthsData | null;
   institutionRows: { code: string; mosadCode: string; mosadName: string; total: number; rows: number }[];
   unavailableTopics: { code: string; name: string; file: string | null; generalInvoiceTotal: number }[];
 }
@@ -109,6 +123,9 @@ interface ParamRecord {
   advance_pct: number;
   rashut_split_type?: 'percentage' | 'fixed';
   rashut_split_value?: number;
+  rashut_overhead_pct?: number;
+  reservations_mode?: ReservationsMode;
+  reservations_deduct_pct?: number;
   effective_from: string;
   created_by: string;
 }
@@ -157,7 +174,7 @@ function runOffsets(r: RunRecord): number {
 }
 
 function money(n: number): string {
-  return n.toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (Math.abs(n) < 0.005 ? 0 : n).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 const TABS = ['מצב נוכחי', 'הכנסות משרד החינוך', 'פרמטרים', 'הוצאות וקיזוזים', 'דוחות התחשבנות'] as const;
@@ -194,6 +211,13 @@ export default function ProjectDetailPage() {
   const [newEffective, setNewEffective] = useState('');
   const [newRashutSplitType, setNewRashutSplitType] = useState<'none' | 'percentage' | 'fixed'>('none');
   const [newRashutSplitValue, setNewRashutSplitValue] = useState('');
+  const [newRashutOverhead, setNewRashutOverhead] = useState('0');
+  const [newResMode, setNewResMode] = useState<ReservationsMode>('expense');
+  const [newResDeduct, setNewResDeduct] = useState('100');
+  const [editRashutOverhead, setEditRashutOverhead] = useState('0');
+  const [editResMode, setEditResMode] = useState<ReservationsMode>('deduct');
+  const [editResDeduct, setEditResDeduct] = useState('100');
+  const [categories, setCategories] = useState<CategoryTotal[]>([]);
   const [savingParams, setSavingParams] = useState(false);
 
   const [editingParamId, setEditingParamId] = useState<string | null>(null);
@@ -231,7 +255,7 @@ export default function ProjectDetailPage() {
   const loadBreakdown = useCallback(async () => {
     const res = await fetch(`/api/settlement/preview?project_id=${id}`);
     const data = await res.json();
-    if (res.ok) { setBreakdown(data.breakdown); setIncomeInfo(data.incomeInfo ?? null); }
+    if (res.ok) { setBreakdown(data.breakdown); setIncomeInfo(data.incomeInfo ?? null); setCategories(data.categories ?? []); }
   }, [id]);
 
   const loadIncome = useCallback(async () => {
@@ -246,7 +270,7 @@ export default function ProjectDetailPage() {
         setIncomeExtra({
           mode: data.mode ?? 'all',
           mosadCodes: data.mosadCodes ?? [],
-          reconciliation: data.reconciliation ?? null,
+          months: data.months ?? null,
           institutionRows: data.institutionRows ?? [],
           unavailableTopics: data.unavailableTopics ?? [],
         });
@@ -360,6 +384,9 @@ export default function ProjectDetailPage() {
           overhead_pct: Number(newOverhead) / 100,
           advance_pct: Number(newAdvance) / 100,
           effective_from: newEffective,
+          rashut_overhead_pct: Number(newRashutOverhead) / 100,
+          reservations_mode: newResMode,
+          reservations_deduct_pct: Number(newResDeduct) / 100,
           ...(newRashutSplitType !== 'none'
             ? {
                 rashut_split_type: newRashutSplitType,
@@ -385,6 +412,9 @@ export default function ProjectDetailPage() {
     setEditOverhead(String(p.overhead_pct * 100));
     setEditAdvance(String(p.advance_pct * 100));
     setEditEffective(new Date(p.effective_from).toISOString().slice(0, 10));
+    setEditRashutOverhead(String((p.rashut_overhead_pct ?? 0) * 100));
+    setEditResMode(p.reservations_mode ?? 'deduct');
+    setEditResDeduct(String((p.reservations_deduct_pct ?? 1) * 100));
     if (p.rashut_split_type) {
       setEditRashutSplitType(p.rashut_split_type);
       setEditRashutSplitValue(p.rashut_split_type === 'percentage' ? String((p.rashut_split_value ?? 0) * 100) : String(p.rashut_split_value ?? 0));
@@ -404,6 +434,9 @@ export default function ProjectDetailPage() {
           overhead_pct: Number(editOverhead) / 100,
           advance_pct: Number(editAdvance) / 100,
           effective_from: editEffective,
+          rashut_overhead_pct: Number(editRashutOverhead) / 100,
+          reservations_mode: editResMode,
+          reservations_deduct_pct: Number(editResDeduct) / 100,
           ...(editRashutSplitType !== 'none'
             ? { rashut_split_type: editRashutSplitType, rashut_split_value: editRashutSplitType === 'percentage' ? Number(editRashutSplitValue) / 100 : Number(editRashutSplitValue) }
             : {}),
@@ -613,32 +646,38 @@ export default function ProjectDetailPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
                 <Row label={'סה"כ התקבל ברשות (משרד החינוך)'} value={breakdown.incomeTotal} strong />
                 {ministry !== 0 && <Row label="קיזוז משרד — הזנה (נושאי חובה)" value={-ministry} />}
-                {(project.model === 'joint' || rashutOwn !== 0) && (
+                {(
                   <Row
                     label={
                       breakdown.rashutSplitType && rashutOwn > breakdown.rashutExpensesTotal
                         ? `הוצאות רשות (לפי החלק המוצהר — ${breakdown.rashutSplitType === 'percentage' ? `${(breakdown.rashutSplitValue! * 100).toFixed(1)}%` : 'סכום קבוע'})`
-                        : 'הוצאות רשות'
+                        : n0(breakdown.rashutOverheadPct) > 0 ? `הוצאות רשות (כולל תקורה ${(n0(breakdown.rashutOverheadPct) * 100).toFixed(1)}%)` : 'הוצאות רשות'
                     }
                     value={-rashutOwn}
                   />
                 )}
                 <Row label="= תקציב הפעלה למפעיל" value={breakdown.operatorBudget} strong />
                 {opening !== 0 && <Row label="ביצוע מפעיל — יתרת פתיחה מהגיליון (כולל תקורה)" value={opening} />}
-                {(breakdown.operatorExpensesTotal !== 0 || opening === 0) && (
+                {(breakdown.operatorExpensesTotal !== 0 || n0(breakdown.reservationsInExecution) !== 0 || opening === 0) && (
                   <>
                     <Row label="הוצאות מפעיל שנטענו למערכת" value={breakdown.operatorExpensesTotal} />
+                    {n0(breakdown.reservationsInExecution) !== 0 && <Row label="שיריונים (נכללים בביצוע)" value={n0(breakdown.reservationsInExecution)} />}
                     <Row label={`תקורה (${(breakdown.overheadPct * 100).toFixed(1)}%)`} value={breakdown.overheadAmount} />
                   </>
                 )}
                 <Row label={'= סה"כ לתשלום בגין ביצוע ותקורה'} value={execution} strong />
                 <Row label={`מקדמה (${(breakdown.advancePct * 100).toFixed(1)}% מיתרת התקציב שטרם בוצעה)`} value={breakdown.advanceAmount} />
-                <Row label="קיזוז שיריונים" value={-breakdown.reservationsTotal} />
+                <Row label="קיזוז שיריונים" value={-deductedReservations(breakdown)} />
                 <Row label="קיזוז כספי הורים" value={-breakdown.parentPaymentsTotal} />
                 <Row label="כספים שעדיין לא התקבלו (ביצוע מעבר לתקציב)" value={-pending} />
                 <Row label={'סה"כ שולם עד היום'} value={-breakdown.previouslyPaidTotal} />
                 <Row label={'= סה"כ יתרה לתשלום למפעיל'} value={breakdown.calculatedTotal} strong highlight />
               </div>
+              {breakdown.reservationsTotal !== 0 && params.length > 0 && !params.some((p) => p.reservations_mode) && (
+                <div className="p-3 bg-[#fff8c5] border border-[#9a6700] rounded-lg text-sm text-[#9a6700]">
+                  ⚠️ לא הוגדר איך לטפל בשיריונים, ולכן הם מקוזזים במלואם. בגיליונות ניצנים והקייטנות הם נספרים כהוצאה — ניתן לקבוע זאת בלשונית &quot;פרמטרים&quot;.
+                </div>
+              )}
               {incomeInfo?.mode === 'institutions' && (
                 <div className="p-3 bg-[#ddf4ff] border border-[#54aeff] rounded-lg text-sm text-[#0550ae] space-y-1">
                   <div>ההכנסה מחושבת עבור {incomeInfo.mosadCount} מוסדות שנבחרו, מהקבצים המפורטים (לא מהחשבוניות, שמרכזות את כל המוסדות).</div>
@@ -655,6 +694,23 @@ export default function ProjectDetailPage() {
                 </div>
               )}
             </div>
+            {categories.length > 0 && (
+              <div className="bg-white border border-[#d1d9e0] rounded-xl p-5">
+                <h3 className="text-sm font-semibold text-[#1f2328] mb-2">פירוט לפי קטגוריה (לפני תקורה)</h3>
+                <table className="w-full text-sm">
+                  <tbody>
+                    {categories.map((c) => (
+                      <tr key={`${c.kind}|${c.category}`} className="border-b border-[#f0f3f6]">
+                        <td className="py-1.5 text-[#636c76]">{KIND_LABELS[c.kind]}</td>
+                        <td className="py-1.5 text-[#1f2328]">{c.category || 'ללא קטגוריה'}</td>
+                        <td className="py-1.5 text-[#636c76]">{c.rows} שורות</td>
+                        <td className="py-1.5 font-mono text-left">{money(c.total)} ₪</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         );
       })()}
@@ -664,8 +720,9 @@ export default function ProjectDetailPage() {
           <p className="text-xs text-[#636c76]">
             ההכנסה מחושבת כמו בגיליונות: סכום החשבוניות (CHESHBONIT) לנושאי הזכות של הפרויקט בתקופת התחולה, בתוספת כל
             שורות &quot;מקדמה ידנית&quot; מ&quot;ידניים&quot; (YADANIIM). נושאי חובה (הזנה) מוצגים כהוצאת רשות ולא כהפחתת הכנסה.
-            הטבלאות כאן מציגות את שורות המקדמה בלבד, לביקורת.
           </p>
+
+          {!loadingIncome && incomeExtra?.months && <IncomeByMonth data={incomeExtra.months} />}
 
           {!loadingIncome && incomeExtra?.mode === 'institutions' && (
             <div className="bg-white border border-[#d1d9e0] rounded-xl overflow-hidden">
@@ -704,60 +761,6 @@ export default function ProjectDetailPage() {
                       נושא {t.code}{t.name ? ` — ${t.name}` : ''}{t.file ? ` (מדווח בקובץ ${t.file})` : ''}: <b>אין נתון פר מוסד</b>, רק סכום כללי בחשבוניות: {money(t.generalInvoiceTotal)} ₪
                     </div>
                   ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {!loadingIncome && incomeExtra?.reconciliation && (
-            <div className="bg-white border border-[#d1d9e0] rounded-xl overflow-hidden">
-              <div className="px-6 py-3 border-b border-[#d1d9e0] bg-[#f6f8fa]">
-                <h3 className="text-sm font-semibold text-[#1f2328]">בקרת פער — חשבוניות מול הקבצים המפורטים (כל המוסדות)</h3>
-                <p className="text-xs text-[#636c76] mt-0.5">
-                  להבנה בלבד, לא משפיע על החישוב: האם כל הכסף שהתקבל בחשבוניות (וביד) מופיע בקבצים המפורטים. הפרש שלילי = בקבצים המפורטים מופיע יותר.
-                </p>
-              </div>
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="bg-[#f6f8fa] border-b border-[#d1d9e0] text-right">
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">נושא</th>
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">קובץ מפורט</th>
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">חשבוניות</th>
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">מקדמה ידנית</th>
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">סה&quot;כ חשבוניות + ידניים</th>
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">בקבצים המפורטים</th>
-                    <th className="px-4 py-2 text-xs font-medium text-[#636c76]">הפרש</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {incomeExtra.reconciliation.rows.map((r) => (
-                    <tr key={r.code} className="border-b border-[#f0f3f6]">
-                      <td className="px-4 py-2 text-[#1f2328]">{r.code}{r.name ? ` — ${r.name}` : ''}</td>
-                      <td className="px-4 py-2 text-[#636c76] text-xs">
-                        {r.file ?? 'אין'}{r.file ? (r.fileSource === 'auto' ? ' (זוהה לפי הנתונים)' : ' (לפי מיפוי נושאים)') : ''}
-                      </td>
-                      <td className="px-4 py-2 font-mono text-[#1f2328]">{money(r.invoices)}</td>
-                      <td className="px-4 py-2 font-mono text-[#636c76]">{money(r.manualAdvance)}</td>
-                      <td className="px-4 py-2 font-mono text-[#1f2328]">{money(r.invoicesTotal)}</td>
-                      <td className="px-4 py-2 font-mono text-[#1f2328]">{r.detail === null ? 'אין נתון' : money(r.detail)}</td>
-                      <td className={`px-4 py-2 font-mono ${r.diff !== null && Math.abs(r.diff) > 1 ? 'text-[#cf222e] font-bold' : 'text-[#636c76]'}`}>
-                        {r.diff === null ? '—' : money(r.diff)}
-                      </td>
-                    </tr>
-                  ))}
-                  <tr className="bg-[#f6f8fa] font-bold">
-                    <td className="px-4 py-2 text-[#1f2328]" colSpan={4}>סה&quot;כ (נושאים שיש להם קובץ מפורט)</td>
-                    <td className="px-4 py-2 font-mono">{money(incomeExtra.reconciliation.invoicesTotal)}</td>
-                    <td className="px-4 py-2 font-mono">{money(incomeExtra.reconciliation.detailTotal)}</td>
-                    <td className={`px-4 py-2 font-mono ${Math.abs(incomeExtra.reconciliation.diffTotal) > 1 ? 'text-[#cf222e]' : 'text-[#1a7f37]'}`}>
-                      {money(incomeExtra.reconciliation.diffTotal)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              {incomeExtra.reconciliation.incomplete && (
-                <div className="px-6 py-2 border-t border-[#d1d9e0] text-xs text-[#9a6700] bg-[#fff8c5]">
-                  לנושאים המסומנים &quot;אין נתון&quot; אין קובץ מפורט עם סכום, ולכן הם לא נכללים בהשוואה.
                 </div>
               )}
             </div>
@@ -862,6 +865,33 @@ export default function ProjectDetailPage() {
                 <label className="block text-xs text-[#636c76] mb-1">תחולה מתאריך</label>
                 <input required type="date" value={newEffective} onChange={(e) => setNewEffective(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1.5 text-sm" />
               </div>
+              <div className="col-span-2 sm:col-span-4 flex flex-wrap items-end gap-3 pt-2 border-t border-[#d1d9e0] mt-1">
+                <div>
+                  <span className="block text-xs text-[#636c76] mb-1">מילוי לפי תבנית הגיליון</span>
+                  <div className="flex gap-1">
+                    {PARAM_PRESETS.map((pr) => (
+                      <button key={pr.label} type="button" onClick={() => { if (pr.overhead !== null) setNewOverhead(pr.overhead); setNewRashutOverhead(pr.rashutOverhead); setNewResMode(pr.mode); setNewResDeduct(pr.deduct); }} className="px-2 py-1.5 text-xs border border-[#d1d9e0] rounded-lg hover:bg-[#f0f3f6]">{pr.label}</button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs text-[#636c76] mb-1">תקורת רשות (%)</label>
+                  <input required type="number" min="0" max="100" step="0.1" value={newRashutOverhead} onChange={(e) => setNewRashutOverhead(e.target.value)} className="w-24 border border-[#d1d9e0] rounded px-2 py-1.5 text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#636c76] mb-1">שיריונים</label>
+                  <select value={newResMode} onChange={(e) => setNewResMode(e.target.value as ReservationsMode)} className="border border-[#d1d9e0] rounded px-2 py-1.5 text-sm bg-white">
+                    <option value="expense">נספרים כהוצאת מפעיל</option>
+                    <option value="deduct">מקוזזים מהתשלום</option>
+                  </select>
+                </div>
+                {newResMode === 'deduct' && (
+                  <div>
+                    <label className="block text-xs text-[#636c76] mb-1">אחוז לקיזוז (%)</label>
+                    <input required type="number" min="0" max="100" step="0.1" value={newResDeduct} onChange={(e) => setNewResDeduct(e.target.value)} className="w-24 border border-[#d1d9e0] rounded px-2 py-1.5 text-sm" />
+                  </div>
+                )}
+              </div>
               {project.model === 'joint' && (
                 <div className="col-span-2 sm:col-span-4 flex items-end gap-3 pt-1 border-t border-[#d1d9e0] mt-1">
                   <div>
@@ -894,6 +924,8 @@ export default function ProjectDetailPage() {
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">תחולה מתאריך</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">תקורה</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">מקדמה</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">תקורת רשות</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">שיריונים</th>
                   {project.model === 'joint' && <th className="px-4 py-2 text-xs font-medium text-[#636c76]">חלק הרשות</th>}
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">ע&quot;י</th>
                   {isSuperAdmin && <th className="px-4 py-2"></th>}
@@ -901,13 +933,21 @@ export default function ProjectDetailPage() {
               </thead>
               <tbody>
                 {params.length === 0 ? (
-                  <tr><td colSpan={6} className="px-4 py-4 text-center text-xs text-[#636c76]">אין פרמטרים מוגדרים</td></tr>
+                  <tr><td colSpan={8} className="px-4 py-4 text-center text-xs text-[#636c76]">אין פרמטרים מוגדרים</td></tr>
                 ) : params.map((p) => (
                   editingParamId === p._id ? (
                     <tr key={p._id} className="border-b border-[#f0f3f6] bg-[#fff8c5]">
                       <td className="px-4 py-2"><input type="date" value={editEffective} onChange={(e) => setEditEffective(e.target.value)} className="w-32 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" /></td>
                       <td className="px-4 py-2"><input type="number" step="0.1" value={editOverhead} onChange={(e) => setEditOverhead(e.target.value)} className="w-16 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />%</td>
                       <td className="px-4 py-2"><input type="number" step="0.1" value={editAdvance} onChange={(e) => setEditAdvance(e.target.value)} className="w-16 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />%</td>
+                      <td className="px-4 py-2"><input type="number" step="0.1" value={editRashutOverhead} onChange={(e) => setEditRashutOverhead(e.target.value)} className="w-16 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />%</td>
+                      <td className="px-4 py-2">
+                        <select value={editResMode} onChange={(e) => setEditResMode(e.target.value as ReservationsMode)} className="border border-[#d1d9e0] rounded px-1 py-0.5 text-xs bg-white">
+                          <option value="expense">הוצאה</option>
+                          <option value="deduct">קיזוז</option>
+                        </select>
+                        {editResMode === 'deduct' && <><input type="number" step="0.1" value={editResDeduct} onChange={(e) => setEditResDeduct(e.target.value)} className="w-14 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs mr-1" />%</>}
+                      </td>
                       {project.model === 'joint' && (
                         <td className="px-4 py-2">
                           <div className="flex items-center gap-1">
@@ -935,6 +975,8 @@ export default function ProjectDetailPage() {
                       <td className="px-4 py-2 text-[#1f2328]">{new Date(p.effective_from).toLocaleDateString('he-IL')}</td>
                       <td className="px-4 py-2 text-[#636c76]">{(p.overhead_pct * 100).toFixed(1)}%</td>
                       <td className="px-4 py-2 text-[#636c76]">{(p.advance_pct * 100).toFixed(1)}%</td>
+                      <td className="px-4 py-2 text-[#636c76]">{((p.rashut_overhead_pct ?? 0) * 100).toFixed(1)}%</td>
+                      <td className="px-4 py-2 text-[#636c76]">{p.reservations_mode === 'expense' ? 'הוצאה' : `קיזוז ${((p.reservations_deduct_pct ?? 1) * 100).toFixed(0)}%`}</td>
                       {project.model === 'joint' && (
                         <td className="px-4 py-2 text-[#636c76]">
                           {p.rashut_split_type === 'percentage' ? `${((p.rashut_split_value ?? 0) * 100).toFixed(1)}% מההכנסה (רצפה)`
@@ -968,8 +1010,8 @@ export default function ProjectDetailPage() {
       {tab === 'הוצאות וקיזוזים' && (() => {
         const kindOptions: { kind: ExpenseKind; label: string; canEdit: boolean }[] = [
           { kind: 'operator_expense', label: 'הוצאות מפעיל', canEdit: canManage || role === 'operator' },
-          ...(project.model === 'joint' ? [{ kind: 'rashut_expense' as ExpenseKind, label: 'הוצאות רשות', canEdit: canManage }] : []),
-          { kind: 'reservation', label: 'שיריונים (קיזוז)', canEdit: canManage },
+          { kind: 'rashut_expense', label: 'הוצאות רשות', canEdit: canManage },
+          { kind: 'reservation', label: 'שיריונים', canEdit: canManage },
           { kind: 'parent_payment', label: 'כספי הורים (קיזוז)', canEdit: canManage },
         ];
         const current = kindOptions.find((k) => k.kind === expenseKind) ?? kindOptions[0];
@@ -991,7 +1033,7 @@ export default function ProjectDetailPage() {
                 ))}
               </div>
             </div>
-            <ExpenseUpload projectId={id} kind={current.kind} label={current.label} canEdit={current.canEdit} locked={locked} />
+            <ExpenseUpload projectId={id} kind={current.kind} label={current.label} canEdit={current.canEdit} locked={locked} onChanged={loadBreakdown} />
           </div>
         );
       })()}
@@ -1105,10 +1147,11 @@ function LiveRunDetails({ run }: { run: RunRecord }) {
       <Row label="= תקציב הפעלה למפעיל" value={n0(b.operatorBudget)} strong />
       {n0(b.operatorExecutionOpeningTotal) !== 0 && <Row label="ביצוע — יתרת פתיחה מהגיליון (כולל תקורה)" value={n0(b.operatorExecutionOpeningTotal)} />}
       <Row label="הוצאות מפעיל שנטענו" value={n0(b.operatorExpensesTotal)} />
+      {n0(b.reservationsInExecution) !== 0 && <Row label="שיריונים (נכללים בביצוע)" value={n0(b.reservationsInExecution)} />}
       <Row label={`תקורה (${(n0(b.overheadPct) * 100).toFixed(1)}%)`} value={n0(b.overheadAmount)} />
       <Row label={'= סה"כ לתשלום בגין ביצוע ותקורה'} value={runExecution(run)} strong />
       <Row label={`מקדמה (${(n0(b.advancePct) * 100).toFixed(1)}%)`} value={runAdvance(run)} />
-      <Row label="קיזוז שיריונים" value={-n0(b.reservationsTotal)} />
+      <Row label="קיזוז שיריונים" value={-deductedReservations(b)} />
       <Row label="קיזוז כספי הורים" value={-n0(b.parentPaymentsTotal)} />
       <Row label="כספים שעדיין לא התקבלו" value={-n0(b.receivablePending)} />
       <Row label="שולם בדוחות קודמים" value={-n0(b.previouslyPaidTotal)} />

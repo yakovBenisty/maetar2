@@ -1,0 +1,45 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseAmount, parseDate, parseMonth, parsePasted, planUpload, toTable, type KeyFields } from '../lib/expense-parse.ts';
+
+test('amounts', () => {
+  const cases: [unknown, number | null][] = [['1,234.50', 1234.5], ['₪ 1,234', 1234], ['(500)', -500], ['500-', -500], ['-7', -7], ['−7', -7], [0, 0], ['', null], ['abc', null], ['1-2', null], [NaN, null]];
+  for (const [input, expected] of cases) assert.equal(parseAmount(input), expected, String(input));
+});
+
+test('dates and months', () => {
+  assert.equal(parseDate(45778), '2025-05-01');
+  assert.equal(parseDate('01/05/2025'), '2025-05-01');
+  assert.equal(parseDate('1.5.25'), '2025-05-01');
+  assert.equal(parseDate('31/02/2025'), null);
+  assert.equal(parseDate('ספק'), null);
+  assert.equal(parseMonth('3/2026'), '2026-03');
+  assert.equal(parseMonth(45778), '2025-05');
+  assert.equal(parseMonth('מרץ'), 'מרץ');
+});
+
+test('tables: title rows, repeated and missing headers, blank rows', () => {
+  const t = toTable([['דוח'], ['מחלקה', 'מחלקה', '', 'סכום', ''], ['a', 'b', 'c', 5, ''], ['', '', '', '', '']]);
+  assert.deepEqual(t.headers, ['מחלקה', 'מחלקה (2)', 'עמודה 3', 'סכום']);
+  assert.deepEqual(t.rows, [{ מחלקה: 'a', 'מחלקה (2)': 'b', 'עמודה 3': 'c', סכום: 5 }]);
+});
+
+test('pasted text with quoted cells', () => {
+  assert.deepEqual(parsePasted('פרוט\tסכום\r\n"שורה\nשנייה"\t"1,000"\r\nמע"מ\t5').rows, [
+    { פרוט: 'שורה\nשנייה', סכום: '1,000' }, { פרוט: 'מע"מ', סכום: '5' },
+  ]);
+});
+
+const salary = (amount: number | null): KeyFields => ({ nature: 'salary', tz: '1', salary_month: '2026-01', amount });
+test('every component of one payslip is loaded, and a second upload is recognised', () => {
+  const first = planUpload([salary(100), salary(20)], new Set(), false);
+  assert.deepEqual(first.map((r) => r.status), ['imported', 'imported']);
+  const known = new Set(first.map((r) => r.key));
+  assert.deepEqual(planUpload([salary(100)], known, false)[0].status, 'skipped');
+  assert.deepEqual(planUpload([salary(100)], known, true)[0].status, 'replaced');
+});
+
+test('rows that cannot be identified are reported, not loaded as zero', () => {
+  const rows: KeyFields[] = [salary(null), { nature: 'invoice', amount: 5 }, { nature: 'other', amount: 5 }, { nature: 'other', amount: 5, description: 'אבטחה' }];
+  assert.deepEqual(planUpload(rows, new Set(), false).map((r) => r.status), ['invalid', 'invalid', 'invalid', 'imported']);
+});

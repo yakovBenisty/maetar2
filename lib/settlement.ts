@@ -14,7 +14,16 @@ export interface SettlementParams {
   // מהוצאות הרשות שנטענו בפועל, הוא גובר; אם ההוצאות בפועל גבוהות ממנו, הן גוברות.
   rashutSplitType?: 'percentage' | 'fixed';
   rashutSplitValue?: number; // אחוז כשבר עשרוני (0.3 = 30%), או סכום קבוע אם fixed
+  rashutOverheadPct?: number; // תקורת רשות על הוצאות הרשות עצמה, ללא קיזוזי המשרד (0.1 = 10%)
+  // שיריונים מטופלים אחרת בכל תבנית גיליון:
+  //   expense = הוצאת מפעיל לכל דבר, כולל תקורה (ניצנים, קייטנות)
+  //   deduct  = קיזוז מהתשלום לפי reservationsDeductPct (בי"ס של החופש — 50%)
+  // ברירת המחדל היא deduct ב-100%, ההתנהגות שהייתה לפני שנוסף הפרמטר.
+  reservationsMode?: ReservationsMode;
+  reservationsDeductPct?: number;
 }
+
+export type ReservationsMode = 'expense' | 'deduct';
 
 export interface SettlementInputTotals {
   // סה"כ התקבל ברשות: נושאי "זכות" ב-CHESHBONIT (לפי קודי נושא + תחולה) + מקדמות ידניות מ-YADANIIM.
@@ -38,6 +47,11 @@ export interface SettlementBreakdown extends SettlementInputTotals {
   rashutShareEffective: number; // חלק הרשות הכולל שנוכה מההכנסה: קיזוזי משרד + max(הוצאות רשות שנטענו, החלק המוצהר)
   rashutSplitType?: 'percentage' | 'fixed';
   rashutSplitValue?: number;
+  rashutOverheadPct: number;
+  rashutOverheadAmount: number;
+  reservationsMode: ReservationsMode;
+  reservationsInExecution: number; // שיריונים שנכללו בביצוע (לפני תקורה)
+  reservationsDeducted: number; // שיריונים שקוזזו מהתשלום
   overheadPct: number;
   overheadAmount: number;
   advancePct: number;
@@ -63,11 +77,20 @@ export function calculateSettlement(
       : params.rashutSplitType === 'percentage'
         ? (params.rashutSplitValue ?? 0) * (totals.incomeTotal - ministryDeductionsTotal)
         : 0;
-  const rashutShareEffective = ministryDeductionsTotal + Math.max(totals.rashutExpensesTotal, declaredRashutShare);
+  const rashutOverheadPct = params.rashutOverheadPct ?? 0;
+  const rashutOverheadAmount = rashutOverheadPct * totals.rashutExpensesTotal;
+  const rashutShareEffective =
+    ministryDeductionsTotal + Math.max(totals.rashutExpensesTotal + rashutOverheadAmount, declaredRashutShare);
+
+  const reservationsMode = params.reservationsMode ?? 'deduct';
+  const reservationsInExecution = reservationsMode === 'expense' ? totals.reservationsTotal : 0;
+  const reservationsDeducted =
+    reservationsMode === 'deduct' ? totals.reservationsTotal * (params.reservationsDeductPct ?? 1) : 0;
 
   const operatorBudget = totals.incomeTotal - rashutShareEffective;
-  const overheadAmount = params.overheadPct * totals.operatorExpensesTotal;
-  const executionTotal = operatorExecutionOpeningTotal + totals.operatorExpensesTotal + overheadAmount;
+  const overheadAmount = params.overheadPct * (totals.operatorExpensesTotal + reservationsInExecution);
+  const executionTotal = 
+    operatorExecutionOpeningTotal + totals.operatorExpensesTotal + reservationsInExecution + overheadAmount;
 
   // נוסחאות גיליון ההתחשבנות ("סיכום דוח"):
   //   מקדמה = אחוז המקדמה × יתרת התקציב שטרם בוצעה  (=IF((תקציב-ביצוע)>1,(תקציב-ביצוע)*אחוז,0))
@@ -79,7 +102,7 @@ export function calculateSettlement(
   const calculatedTotal =
     executionTotal +
     advanceAmount -
-    totals.reservationsTotal -
+    reservationsDeducted -
     totals.parentPaymentsTotal -
     receivablePending -
     totals.previouslyPaidTotal;
@@ -92,6 +115,11 @@ export function calculateSettlement(
     rashutShareEffective,
     rashutSplitType: params.rashutSplitType,
     rashutSplitValue: params.rashutSplitValue,
+    rashutOverheadPct,
+    rashutOverheadAmount,
+    reservationsMode,
+    reservationsInExecution,
+    reservationsDeducted,
     overheadPct: params.overheadPct,
     overheadAmount,
     advancePct: params.advancePct,

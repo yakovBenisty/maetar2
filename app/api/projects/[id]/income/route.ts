@@ -6,15 +6,15 @@ import { getSettlementRole } from '@/lib/settlement-auth';
 import { getIncomeBreakdown } from '@/lib/income-matching';
 import {
   resolveTopicFiles,
-  getDetailTotals,
   getInstitutionRows,
   getInvoiceTotalsByTopic,
-  getManualAdvanceByTopic,
 } from '@/lib/income-detail';
+import { buildIncomeMonths } from '@/lib/income-months';
+import { getIncomeSourceRows } from '@/lib/income-months-query';
 
 /**
  * הכנסות משרד החינוך לפרויקט: חשבוניות + מקדמות ידניות; כשנבחרו מוסדות — פירוט לפי מוסד
- * מהקבצים המפורטים; ובכל מצב בקרת פער בין החשבוניות (כל המוסדות) לבין הקבצים המפורטים.
+ * מהקבצים המפורטים; ובכל מצב השוואה לפי חודש תחולה בין החשבוניות והידניים (כל המוסדות) לבין הקבצים המפורטים.
  */
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -36,47 +36,28 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const result = await getIncomeBreakdown(noseCodes, project.date_from, project.date_to);
 
   if (noseCodes.length === 0) {
-    return NextResponse.json({ ok: true, ...result, mode: 'all', mosadCodes, reconciliation: null, institutionRows: [], unavailableTopics: [] });
+    return NextResponse.json({ ok: true, ...result, mode: 'all', mosadCodes, months: null, institutionRows: [], unavailableTopics: [] });
   }
 
-  const [nosemeDocs, topicFiles, invoices, manual] = await Promise.all([
-    db.collection('NOSEME').find({ code: { $in: noseCodes } }, { projection: { code: 1, name: 1, direction: 1 } }).toArray(),
+  const [nosemeDocs, topicFiles] = await Promise.all([
+    db.collection('NOSEME').find({ code: { $in: noseCodes } }, { projection: { code: 1, name: 1 } }).toArray(),
     resolveTopicFiles(db, noseCodes),
-    getInvoiceTotalsByTopic(db, noseCodes, project.date_from, project.date_to),
-    getManualAdvanceByTopic(db, noseCodes, project.date_from, project.date_to),
   ]);
   const nosemeByCode = new Map(nosemeDocs.map((n) => [String(n.code), n]));
 
-  // בקרת פער — תמיד על כל המוסדות, בלי קשר לבחירה בפרויקט.
-  const detailAll = await getDetailTotals(db, topicFiles, project.date_from, project.date_to);
-  const rows = detailAll.map((t) => {
-    const inv = invoices.get(t.code) ?? 0;
-    const man = manual.get(t.code) ?? 0;
-    return {
-      code: t.code,
-      name: nosemeByCode.get(t.code)?.name ?? '',
-      direction: nosemeByCode.get(t.code)?.direction ?? '',
-      file: t.file,
-      fileSource: t.source,
-      invoices: inv,
-      manualAdvance: man,
-      invoicesTotal: inv + man,
-      detail: t.total,
-      diff: t.total === null ? null : inv + man - t.total,
-    };
-  });
-  const comparable = rows.filter((r) => r.detail !== null);
-  const reconciliation = {
-    rows,
-    invoicesTotal: comparable.reduce((s, r) => s + r.invoicesTotal, 0),
-    detailTotal: comparable.reduce((s, r) => s + (r.detail ?? 0), 0),
-    diffTotal: comparable.reduce((s, r) => s + (r.diff ?? 0), 0),
-    incomplete: rows.length !== comparable.length,
+  const months = {
+    ...buildIncomeMonths(
+      await getIncomeSourceRows(db, topicFiles, project.date_from, project.date_to),
+      noseCodes.map(String),
+      new Set(topicFiles.filter((t) => t.file && t.hasAmounts).map((t) => t.code)),
+    ),
+    names: Object.fromEntries(nosemeDocs.map((n) => [String(n.code), n.name ?? ''])),
   };
 
   let institutionRows: Awaited<ReturnType<typeof getInstitutionRows>> = [];
   let unavailableTopics: { code: string; name: string; file: string | null; generalInvoiceTotal: number }[] = [];
   if (byInstitution) {
+    const invoices = await getInvoiceTotalsByTopic(db, noseCodes, project.date_from, project.date_to);
     institutionRows = await getInstitutionRows(db, topicFiles, project.date_from, project.date_to, mosadCodes);
     unavailableTopics = topicFiles
       .filter((t) => !t.institutionLevel)
@@ -93,7 +74,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     ...result,
     mode: byInstitution ? 'institutions' : 'all',
     mosadCodes,
-    reconciliation,
+    months,
     institutionRows,
     unavailableTopics,
   });

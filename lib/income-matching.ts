@@ -1,4 +1,5 @@
 import { getDb } from './mongo';
+import { invoiceAmount } from './income-detail';
 
 export interface YadaniimAdvanceRow {
   _id: string;
@@ -68,7 +69,7 @@ export async function getIncomeBreakdown(
     code: String(d.קוד_נושא),
     calcMonth: monthKey(d.חודש_חישוב),
     tachMonth: monthKey(d.חודש_תחולה),
-    amount: Number(d.יתרת_ביצוע_החודש) || 0,
+    amount: invoiceAmount(d),
     isDeduction: typeof d.הערות === 'string' && d.הערות.includes('ניכוי'),
   }));
 

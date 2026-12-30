@@ -3,12 +3,13 @@ import { ObjectId } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole, canManageSettlement } from '@/lib/settlement-auth';
-import type { ExpenseKind, ExpenseNature } from './mappings/route';
+import type { ExpenseKind } from './mappings/route';
+import { planUpload, type ExpenseNature } from '@/lib/expense-parse';
 
 interface IncomingRow {
   nature: ExpenseNature;
   date: string | null;
-  amount: number;
+  amount: number | null;
   description: string;
   // nature=invoice
   invoice_number?: string;
@@ -17,16 +18,6 @@ interface IncomingRow {
   tz?: string;
   salary_month?: string;
   raw: Record<string, unknown>;
-}
-
-/** המפתח היחודי נגזר מהמהות — לא נבחר חופשית ע"י המשתמש (מונע כפילות בין קבצים/טעינות). */
-function buildRowKey(row: IncomingRow): { key: string; error?: string } {
-  if (row.nature === 'salary') {
-    if (!row.tz || !row.salary_month) return { key: '', error: 'שורת שכר חייבת ת.ז וחודש שכר' };
-    return { key: `salary|${row.tz}|${row.salary_month}` };
-  }
-  if (!row.invoice_number || !row.tax_id) return { key: '', error: 'שורת חשבונית חייבת מספר חשבונית וח.פ/ת.ז' };
-  return { key: `invoice|${row.invoice_number}|${row.tax_id}` };
 }
 
 async function assertProjectWritable(
@@ -47,8 +38,6 @@ async function assertProjectWritable(
     }
   } else if (!canManageSettlement(role)) {
     return { error: 'Forbidden', status: 403 };
-  } else if (kind === 'rashut_expense' && project.model !== 'joint') {
-    return { error: 'הוצאות רשות רלוונטיות רק לפרויקט בהפעלה משותפת', status: 400 };
   }
 
   return null;
@@ -93,7 +82,9 @@ export async function POST(req: NextRequest) {
     project_id: string;
     kind: ExpenseKind;
     source: 'file' | 'manual';
-    strategy?: 'skip' | 'replace';
+    /** replace_all = מחליף את כל מה שנטען בקטגוריה, כמו הדבקה מחדש של לשונית בגיליון */
+    strategy?: 'skip' | 'replace' | 'replace_all';
+    category?: string;
     mapping_id?: string;
     mapping_label?: string;
     source_file?: string;
@@ -101,8 +92,12 @@ export async function POST(req: NextRequest) {
   };
 
   const { project_id, kind, source, strategy, mapping_id, mapping_label, source_file, rows } = body;
+  const category = (body.category ?? '').trim();
   if (!project_id || !kind || !rows?.length) {
     return NextResponse.json({ ok: false, error: 'חסרים שדות חובה' }, { status: 400 });
+  }
+  if (strategy === 'replace_all' && !category) {
+    return NextResponse.json({ ok: false, error: 'להחלפת כל הקטגוריה יש לבחור קטגוריה' }, { status: 400 });
   }
 
   const db = await getDb();
@@ -111,36 +106,30 @@ export async function POST(req: NextRequest) {
 
   const uploadBatchId = `UP_${Date.now()}`;
   const uploadedAt = new Date();
-  const summary: { row_key: string; status: 'imported' | 'skipped' | 'replaced' | 'invalid'; error?: string }[] = [];
+  const col = db.collection('EXPENSE_ENTRIES');
 
-  for (const row of rows) {
-    const { key: rowKey, error: keyError } = buildRowKey(row);
-    if (keyError) {
-      summary.push({ row_key: '', status: 'invalid', error: keyError });
-      continue;
-    }
+  const allKeys = planUpload(rows, new Set(), false).filter((x) => x.key).map((x) => x.key);
+  const previous =
+    strategy === 'replace_all'
+      ? []
+      : await col.find({ project_id, kind, row_key: { $in: allKeys } }, { projection: { row_key: 1 } }).toArray();
+  const summary = planUpload(rows, new Set(previous.map((d) => String(d.row_key))), strategy === 'replace');
 
-    const existing = await db.collection('EXPENSE_ENTRIES').findOne({ project_id, kind, row_key: rowKey }, { projection: { _id: 1 } });
-
-    if (existing) {
-      if (strategy !== 'replace') {
-        summary.push({ row_key: rowKey, status: 'skipped' });
-        continue;
-      }
-      await db.collection('EXPENSE_ENTRIES').deleteOne({ _id: existing._id });
-    }
-
-    await db.collection('EXPENSE_ENTRIES').insertOne({
+  const docs = rows.flatMap((row, i) => {
+    const { key, status } = summary[i];
+    if (status !== 'imported' && status !== 'replaced') return [];
+    return [{
       project_id,
       kind,
+      category,
       source,
       mapping_id: mapping_id ?? null,
       mapping_label: mapping_label ?? null,
       source_file: source_file ?? null,
-      row_key: rowKey,
+      row_key: key,
       nature: row.nature,
       date: row.date ? new Date(row.date) : null,
-      amount: Number(row.amount) || 0,
+      amount: Number(row.amount),
       description: row.description ?? '',
       invoice_number: row.invoice_number ?? '',
       tax_id: row.tax_id ?? '',
@@ -150,11 +139,22 @@ export async function POST(req: NextRequest) {
       uploaded_by: session?.user?.email ?? '',
       uploaded_at: uploadedAt,
       upload_batch_id: uploadBatchId,
-    });
-    summary.push({ row_key: rowKey, status: existing ? 'replaced' : 'imported' });
-  }
+    }];
+  });
 
-  return NextResponse.json({ ok: true, batchId: uploadBatchId, summary });
+  // קודם מוסיפים ורק אז מוחקים את הישן: כישלון באמצע לא מאבד נתונים שכבר נטענו.
+  if (docs.length > 0) await col.insertMany(docs);
+  let removed = 0;
+  if (docs.length > 0 && strategy === 'replace_all') {
+    const res = await col.deleteMany({ project_id, kind, category, source: { $ne: 'legacy_opening' }, upload_batch_id: { $ne: uploadBatchId } });
+    removed = res.deletedCount;
+  } else if (strategy === 'replace' && previous.length > 0) {
+    const res = await col.deleteMany({ _id: { $in: previous.map((d) => d._id) } });
+    removed = res.deletedCount;
+  }
+  const loadedTotal = docs.reduce((sum, d) => sum + d.amount, 0);
+
+  return NextResponse.json({ ok: true, batchId: uploadBatchId, summary, removed, loadedTotal });
 }
 
 export async function DELETE(req: NextRequest) {

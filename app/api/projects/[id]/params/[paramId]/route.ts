@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { isSuperAdmin } from '@/lib/settlement-auth';
+import { extraParamFields, validateParamsBody, type ParamsBody } from '@/lib/project-params';
 
 /**
  * עריכה/מחיקה של רשומת PROJECT_PARAMS שכבר נוספה — חריגה מכוונת לעקרון
@@ -14,17 +15,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (!isSuperAdmin(session)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const { id, paramId } = await params;
-  const body = await req.json() as {
-    overhead_pct: number;
-    advance_pct: number;
-    effective_from: string;
-    rashut_split_type?: 'percentage' | 'fixed';
-    rashut_split_value?: number;
-  };
+  const body = await req.json() as ParamsBody;
 
-  if (body.overhead_pct == null || body.advance_pct == null || !body.effective_from) {
-    return NextResponse.json({ ok: false, error: 'שדות חובה חסרים' }, { status: 400 });
-  }
+  const invalid = validateParamsBody(body);
+  if (invalid) return NextResponse.json({ ok: false, error: invalid }, { status: 400 });
 
   const db = await getDb();
   const result = await db.collection('PROJECT_PARAMS').updateOne(
@@ -37,6 +31,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         ...(body.rashut_split_type
           ? { rashut_split_type: body.rashut_split_type, rashut_split_value: Number(body.rashut_split_value) || 0 }
           : { rashut_split_type: null, rashut_split_value: null }),
+        ...extraParamFields(body),
         edited_at: new Date(),
         edited_by: session?.user?.email ?? '',
       },

@@ -32,6 +32,16 @@ export interface InstitutionRow {
   rows: number;
 }
 
+/**
+ * סכום שורת חשבונית: הפרש_לתשלום — השדה שגיליונות ההתחשבנות מסכמים. יתרת_ביצוע_החודש
+ * משמש רק לשורות ישנות שיובאו בלי השדה.
+ */
+export const INVOICE_AMOUNT = {
+  $convert: { input: { $ifNull: ['$הפרש_לתשלום', '$יתרת_ביצוע_החודש'] }, to: 'double', onError: 0, onNull: 0 },
+};
+export const invoiceAmount = (d: Record<string, unknown>): number =>
+  Number(d.הפרש_לתשלום ?? d.יתרת_ביצוע_החודש) || 0;
+
 export const variants = (values: string[]): (string | number)[] =>
   values.flatMap((v) => {
     const n = Number(v);
@@ -149,27 +159,7 @@ export async function getInvoiceTotalsByTopic(db: Db, codes: string[], from: Dat
     .collection('CHESHBONIT')
     .aggregate([
       { $match: { קוד_נושא: { $in: variants(codes) }, חודש_תחולה: { $gte: from, $lte: to } } },
-      { $group: { _id: '$קוד_נושא', total: { $sum: '$יתרת_ביצוע_החודש' } } },
-    ])
-    .toArray();
-  const map = new Map<string, number>();
-  for (const r of agg) map.set(String(r._id), (map.get(String(r._id)) ?? 0) + (r.total ?? 0));
-  return map;
-}
-
-/** סכום מקדמות "מקדמה ידנית" (ידניים) לכל נושא בטווח התחולה, כל המוסדות. */
-export async function getManualAdvanceByTopic(db: Db, codes: string[], from: Date, to: Date): Promise<Map<string, number>> {
-  const agg = await db
-    .collection('YADANIIM')
-    .aggregate([
-      {
-        $match: {
-          קוד_נושא: { $in: variants(codes) },
-          סוג_תשלום: 'מקדמה ידנית',
-          חודש_תחולה: { $gte: from, $lte: to },
-        },
-      },
-      { $group: { _id: '$קוד_נושא', total: { $sum: '$סכום_מחושב' } } },
+      { $group: { _id: '$קוד_נושא', total: { $sum: INVOICE_AMOUNT } } },
     ])
     .toArray();
   const map = new Map<string, number>();

@@ -3,8 +3,28 @@ import { getDb } from './mongo';
 import { getActiveParams } from './project-params';
 import { calculateSettlement, type SettlementBreakdown } from './settlement';
 import { getIncomeBreakdown } from './income-matching';
-import { resolveTopicFiles, getDetailTotals, getInvoiceTotalsByTopic } from './income-detail';
+import { resolveTopicFiles, getDetailTotals, getInvoiceTotalsByTopic, INVOICE_AMOUNT } from './income-detail';
 import type { ExpenseKind } from '@/app/api/expenses/mappings/route';
+
+export interface CategoryTotal {
+  kind: ExpenseKind;
+  category: string;
+  total: number;
+  rows: number;
+}
+
+/** סיכום ההוצאות לפי קטגוריה (שכר / רכש / חוגים...) — הפירוט שמופיע בלשונית הסיכום בגיליונות. */
+async function getCategoryTotals(db: Awaited<ReturnType<typeof getDb>>, projectId: string): Promise<CategoryTotal[]> {
+  const rows = await db
+    .collection('EXPENSE_ENTRIES')
+    .aggregate([
+      { $match: { project_id: projectId } },
+      { $group: { _id: { kind: '$kind', category: { $ifNull: ['$category', ''] } }, total: { $sum: '$amount' }, rows: { $sum: 1 } } },
+      { $sort: { '_id.kind': 1, '_id.category': 1 } },
+    ])
+    .toArray();
+  return rows.map((r) => ({ kind: r._id.kind, category: r._id.category, total: r.total, rows: r.rows }));
+}
 
 export interface ProjectStatus {
   project: {
@@ -18,6 +38,7 @@ export interface ProjectStatus {
   };
   breakdown: SettlementBreakdown;
   incomeInfo: IncomeInfo;
+  categories: CategoryTotal[];
 }
 
 export interface IncomeInfo {
@@ -63,7 +84,7 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
     return Number.isFinite(n) ? [c, n] : [c];
   });
 
-  const [incomeByCode, nosemeDocs, advances, operatorExpensesTotal, operatorExecutionOpeningTotal, rashutExpensesTotal, reservationsTotal, parentPaymentsTotal, allRuns, params] =
+  const [incomeByCode, nosemeDocs, advances, operatorExpensesTotal, operatorExecutionOpeningTotal, rashutExpensesTotal, reservationsTotal, parentPaymentsTotal, allRuns, params, categories] =
     await Promise.all([
       nosemeCodes.length && !byInstitution
         ? db
@@ -75,7 +96,7 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
                   חודש_תחולה: { $gte: project.date_from, $lte: project.date_to },
                 },
               },
-              { $group: { _id: '$קוד_נושא', total: { $sum: '$יתרת_ביצוע_החודש' } } },
+              { $group: { _id: '$קוד_נושא', total: { $sum: INVOICE_AMOUNT } } },
             ])
             .toArray()
         : Promise.resolve([]),
@@ -87,7 +108,7 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
         : getIncomeBreakdown(nosemeCodes, project.date_from, project.date_to),
       sumExpenseKind(db, projectId, 'operator_expense', false),
       sumExpenseKind(db, projectId, 'operator_expense', true),
-      project.model === 'joint' ? sumExpenseKind(db, projectId, 'rashut_expense') : Promise.resolve(0),
+      sumExpenseKind(db, projectId, 'rashut_expense'),
       sumExpenseKind(db, projectId, 'reservation'),
       sumExpenseKind(db, projectId, 'parent_payment'),
       db
@@ -95,6 +116,7 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
         .find({ project_id: projectId }, { projection: { source: 1, paid_total: 1, snapshot_date: 1, created_at: 1 } })
         .toArray(),
       getActiveParams(projectId),
+      getCategoryTotals(db, projectId),
     ]);
 
   // נושא שמוגדר "חובה" בטבלת הנושאים (למשל 633 — ניצנים הזנה) הוא קיזוז של המשרד ולא
@@ -163,5 +185,6 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
     },
     breakdown,
     incomeInfo,
+    categories,
   };
 }

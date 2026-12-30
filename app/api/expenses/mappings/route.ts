@@ -6,8 +6,9 @@ import { getSettlementRole } from '@/lib/settlement-auth';
 
 export type ExpenseKind = 'operator_expense' | 'rashut_expense' | 'reservation' | 'parent_payment';
 
-/** שכר: מפתח יחודי = ת.ז + חודש שכר. חשבונית (רכש/אחר): מפתח יחודי = מספר חשבונית + ח.פ. */
-export type ExpenseNature = 'salary' | 'invoice';
+/** שכר: מזהה = ת.ז + חודש שכר. חשבונית: מספר מסמך + ספק. כללי: שורה בלי מזהה (סכום מרוכז, כספי הורים). */
+export type { ExpenseNature } from '@/lib/expense-parse';
+import type { ExpenseNature } from '@/lib/expense-parse';
 
 export interface UploadMappingDoc {
   _id?: ObjectId;
@@ -15,6 +16,7 @@ export interface UploadMappingDoc {
   label: string;
   nature: ExpenseNature;
   amount_column: string;
+  category?: string;
   description_column?: string;
   // nature=invoice
   date_column?: string;
@@ -49,7 +51,7 @@ export async function POST(req: NextRequest) {
   if (!role) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const body = await req.json() as UploadMappingDoc & { _id?: string };
-  const { _id, kind, label, nature, amount_column, description_column, date_column, invoice_number_column, tax_id_column, tz_column, salary_month_column } = body;
+  const { _id, kind, label, nature, category, amount_column, description_column, date_column, invoice_number_column, tax_id_column, tz_column, salary_month_column } = body;
 
   if (!kind || !label || !nature || !amount_column) {
     return NextResponse.json({ ok: false, error: 'חסרים שדות חובה (סוג, שם, מהות, עמודת סכום)' }, { status: 400 });
@@ -61,12 +63,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'במיפוי חשבונית יש לבחור עמודת מספר חשבונית, עמודת ח.פ/ת.ז ועמודת תאריך' }, { status: 400 });
   }
 
+  if (nature === 'other' && !description_column) {
+    return NextResponse.json({ ok: false, error: 'במיפוי כללי יש לבחור עמודת פרוט' }, { status: 400 });
+  }
+
   const db = await getDb();
   const doc = {
     kind,
     label,
     nature,
     amount_column,
+    category: category ?? '',
     description_column: description_column ?? '',
     date_column: date_column ?? '',
     invoice_number_column: invoice_number_column ?? '',
