@@ -169,6 +169,10 @@ function runGross(r: RunRecord): number {
 function runPaidCumulative(r: RunRecord): number {
   return isLegacy(r) ? n0(r.paid_total) : n0(r.breakdown.previouslyPaidTotal) + n0(r.paid_total);
 }
+/** הודעת חיוב עם סכום לתשלום. צילומי מצב מהגיליון אינם הודעות חיוב ומוצגים רק בהיסטוריה. */
+const isCharge = (r: RunRecord): boolean => !isLegacy(r) && (r.suggested_amount ?? n0(r.breakdown.calculatedTotal)) > 0;
+/** חלק הרשות שנוכה מההכנסה, כולל קיזוזי המשרד */
+const runRashut = (r: RunRecord): number => (isLegacy(r) ? n0(r.breakdown.rashutExpensesTotal) : n0(r.breakdown.rashutShareEffective));
 function runBalance(r: RunRecord): number {
   return isLegacy(r) ? n0(r.breakdown.calculatedTotal) : n0(r.breakdown.calculatedTotal) - n0(r.paid_total);
 }
@@ -233,6 +237,7 @@ export default function ProjectDetailPage() {
 
   const [creatingRun, setCreatingRun] = useState(false);
   const [pendingCharge, setPendingCharge] = useState<{ id: string; amount: number; issuedAt: string } | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const [editDate, setEditDate] = useState('');
   const [editingRunId, setEditingRunId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState('');
@@ -534,6 +539,8 @@ export default function ProjectDetailPage() {
   }
 
   const locked = project.status === 'locked';
+  const charges = runs.filter(isCharge);
+  const shownRuns = showHistory ? runs : charges;
 
   return (
     <div className="max-w-5xl">
@@ -1077,6 +1084,7 @@ export default function ProjectDetailPage() {
                 <tr className="bg-[#f6f8fa] border-b border-[#d1d9e0] text-right">
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">תאריך</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">התקבל ברשות</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">הוצאות רשות</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">ביצוע + תקורה + מקדמה</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">קיזוזים</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">שולם מצטבר</th>
@@ -1086,15 +1094,16 @@ export default function ProjectDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {runs.length === 0 ? (
-                  <tr><td colSpan={8} className="px-4 py-4 text-center text-xs text-[#636c76]">אין הודעות חיוב עדיין</td></tr>
-                ) : runs.map((r) => (
+                {shownRuns.length === 0 ? (
+                  <tr><td colSpan={9} className="px-4 py-4 text-center text-xs text-[#636c76]">אין הודעות חיוב עדיין</td></tr>
+                ) : shownRuns.map((r) => (
                   <Fragment key={r._id}>
                     <tr className="border-b border-[#f0f3f6]">
                       <td className="px-4 py-2 text-[#1f2328]">
                         {isLegacy(r) ? new Date(r.snapshot_date ?? r.created_at).toLocaleDateString('he-IL') : new Date(r.created_at).toLocaleString('he-IL')}
                       </td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">{money(n0(r.breakdown.incomeTotal))}</td>
+                      <td className="px-4 py-2 font-mono text-[#cf222e]">{money(-runRashut(r))}</td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">{money(runGross(r))}</td>
                       <td className="px-4 py-2 font-mono text-[#cf222e]">{money(-runOffsets(r))}</td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">
@@ -1126,7 +1135,7 @@ export default function ProjectDetailPage() {
                     </tr>
                     {expandedRunId === r._id && (
                       <tr className="border-b border-[#f0f3f6] bg-[#f6f8fa]">
-                        <td colSpan={8} className="px-4 py-3">
+                        <td colSpan={9} className="px-4 py-3">
                           {isLegacy(r) ? <LegacyRunDetails run={r} /> : <LiveRunDetails run={r} />}
                         </td>
                       </tr>
@@ -1136,6 +1145,11 @@ export default function ProjectDetailPage() {
               </tbody>
             </table>
           </div>
+          {runs.length > charges.length && (
+            <button onClick={() => setShowHistory((v) => !v)} className="text-xs text-[#0969da] hover:underline">
+              {showHistory ? 'הסתר היסטוריה' : `הצג היסטוריה מהגיליון (${runs.length - charges.length})`}
+            </button>
+          )}
         </div>
       )}
     </div>
