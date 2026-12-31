@@ -1,5 +1,6 @@
 'use client';
 
+import { nextYearForm, type NextYearForm } from '@/lib/next-year';
 import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
@@ -69,6 +70,7 @@ export default function ProjectsPage() {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [copying, setCopying] = useState<{ source: ProjectRecord; form: NextYearForm } | null>(null);
 
   const [nosemeOptions, setNosemeOptions] = useState<{ value: string; label: string }[]>([]);
   const [mosadOptions, setMosadOptions] = useState<{ value: string; label: string }[]>([]);
@@ -132,7 +134,7 @@ export default function ProjectsPage() {
     setAdvancePct('');
     setRashutSplitType('none');
     setRashutSplitValue('');
-    setShowForm(true);
+    setCopying(null); setShowForm(true);
     setError('');
   }
 
@@ -151,7 +153,7 @@ export default function ProjectsPage() {
       date_to: toDateInput(p.date_to),
     });
     setSelectedOperatorId(operators.find((o) => o.name === p.operator_name)?._id ?? '');
-    setShowForm(true);
+    setCopying(null); setShowForm(true);
     setError('');
   }
 
@@ -221,6 +223,26 @@ export default function ProjectsPage() {
     }
   }
 
+  async function handleCopy(e: React.FormEvent) {
+    e.preventDefault();
+    if (!copying) return;
+    setSaving(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/projects/${copying.source._id}/next-year`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(copying.form),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה ביצירת הפרויקט');
+      router.push(`/projects/${data.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה');
+      setSaving(false);
+    }
+  }
+
   async function handleDelete(id: string) {
     if (!confirm('למחוק פרויקט זה? פעולה זו אינה הפיכה.')) return;
     try {
@@ -266,6 +288,28 @@ export default function ProjectsPage() {
 
       {error && (
         <div className="mb-4 p-3 bg-[#fff0f0] border border-[#ffb3b3] rounded-lg text-sm text-[#cf222e]">{error}</div>
+      )}
+
+      {copying && (
+        <form onSubmit={handleCopy} className="mb-6 bg-white border border-[#d1d9e0] rounded-xl p-5 grid grid-cols-1 sm:grid-cols-4 gap-4">
+          <div className="sm:col-span-4">
+            <h2 className="text-base font-semibold text-[#1f2328]">פרויקט לשנה הבאה, לפי &quot;{copying.source.name}&quot;</h2>
+            <p className="text-xs text-[#636c76] mt-1">
+              מועתקים: קודי נושא, מוסדות, מפעיל, סעיף, דגם הפעלה ואחוזים. הוצאות, תשלומים והודעות חיוב לא מועתקים, והפרויקט הקיים לא משתנה.
+            </p>
+          </div>
+          {([['name', 'שם הפרויקט', 'text'], ['budget_year', 'שנת תקציב', 'text'], ['date_from', 'תחולה מתאריך', 'date'], ['date_to', 'תחולה עד תאריך', 'date']] as const).map(([key, label, type]) => (
+            <label key={key} className="text-xs font-medium text-[#636c76]">
+              {label}
+              <input required type={type} value={copying.form[key]} onChange={(e) => setCopying({ ...copying, form: { ...copying.form, [key]: e.target.value } })}
+                className="mt-1 w-full border border-[#d1d9e0] rounded-lg px-3 py-2 text-sm font-normal text-[#1f2328] focus:outline-none focus:border-[#0969da]" />
+            </label>
+          ))}
+          <div className="sm:col-span-4 flex gap-2 justify-end">
+            <button type="button" onClick={() => setCopying(null)} className="px-4 py-2 text-sm text-[#636c76] border border-[#d1d9e0] rounded-lg hover:bg-[#f0f3f6]">ביטול</button>
+            <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium bg-[#0969da] text-white rounded-lg hover:bg-[#0860ca] disabled:opacity-60">{saving ? 'יוצר...' : 'צור פרויקט'}</button>
+          </div>
+        </form>
       )}
 
       {showForm && (
@@ -443,6 +487,7 @@ export default function ProjectsPage() {
                       {canManage && (
                         <>
                           <button onClick={() => openEdit(p)} className="text-xs text-[#0969da] hover:underline">עריכה</button>
+                          <button onClick={() => { setShowForm(false); setError(''); setCopying({ source: p, form: nextYearForm(p) }); window.scrollTo({ top: 0 }); }} className="text-xs text-[#0969da] hover:underline whitespace-nowrap">צור לשנה הבאה</button>
                           <button onClick={() => handleDelete(p._id)} className="text-xs text-[#cf222e] hover:underline">מחיקה</button>
                         </>
                       )}
