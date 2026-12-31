@@ -1,4 +1,5 @@
 import { chargeStatus, type ChargeStatus } from './charges.ts';
+import type { SettlementBreakdown } from './settlement.ts';
 
 /**
  * הודעת חיוב מרוכזת למפעיל: שורה לכל פרויקט, בפלוס או במינוס, וסה"כ. כל שורה היא רשומת SETTLEMENT_RUNS
@@ -9,6 +10,7 @@ export interface NoticeRun {
   notice_id: string;
   operator_name: string;
   project_id: string;
+  breakdown: SettlementBreakdown;
   suggested_amount: number;
   paid_total: number;
   status?: ChargeStatus;
@@ -22,6 +24,8 @@ export interface NoticeLine {
   name: string;
   budget_year: string;
   tabar_section: string;
+  /** מצב הפרויקט ביום הוצאת ההודעה */
+  breakdown: SettlementBreakdown;
   amount: number;
   paid: number;
   status: ChargeStatus;
@@ -56,6 +60,7 @@ export function buildNotices(
         name: p?.name ?? '',
         budget_year: p?.budget_year ?? '',
         tabar_section: p?.tabar_section ?? '',
+        breakdown: r.breakdown,
         amount: r.suggested_amount,
         paid: r.paid_total,
         status: chargeStatus(r),
