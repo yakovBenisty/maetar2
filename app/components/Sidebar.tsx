@@ -1,52 +1,10 @@
 'use client';
 
-import { operatorMayOpen } from '@/lib/operator-access';
+import { activeHref, navFor, type NavGroup, type NavItem } from '@/lib/nav-items';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useSession, signOut } from 'next-auth/react';
-
-interface NavItem {
-  href: string;
-  label: string;
-  icon: string;
-  adminOnly?: boolean;
-  settlementOnly?: boolean;
-  managerOnly?: boolean;
-}
-
-interface NavGroup {
-  group: string;
-  icon: string;
-  items: NavItem[];
-}
-
-const navItems: (NavItem | NavGroup)[] = [
-  { href: '/', label: 'דשבורד', icon: '📊' },
-  { href: '/upload', label: 'העלאת קבצים', icon: '📁' },
-  { href: '/mitar-sync', label: 'סנכרון מית"ר', icon: '🔄' },
-  { href: '/prepare', label: 'הכנת פקודה', icon: '⚙️' },
-  { href: '/runs', label: 'היסטוריית ריצות', icon: '📋' },
-  { href: '/rikhuz', label: 'דוח ריכוז', icon: '📑' },
-  { href: '/reports', label: 'דוח PIVOT', icon: '📈' },
-  { href: '/reports/income', label: 'הכנסות משרד החינוך', icon: '💰' },
-  { href: '/mapping', label: 'מיפוי נושאים', icon: '🗂️' },
-  {
-    group: 'ניתוח נתוני מיתר',
-    icon: '🔬',
-    items: [
-      { href: '/audit', label: 'דוח בקרה', icon: '🔍' },
-      { href: '/kindergarten-control', label: 'בקרת גני ילדים', icon: '🧸' },
-      { href: '/authority-files', label: 'קבצי רשות (גנים)', icon: '🗃️' },
-    ],
-  },
-  { href: '/noseme', label: 'נושאים', icon: '🏷️' },
-  { href: '/mosdot', label: 'מוסדות', icon: '🏫' },
-  { href: '/projects', label: 'פרויקטים (התחשבנות)', icon: '🧮', settlementOnly: true },
-  { href: '/settlement/dashboard', label: 'לוח ריכוז מפעילים', icon: '📊', settlementOnly: true, managerOnly: true },
-  { href: '/settlement/operator-report', label: 'דוח מפעיל מאוחד', icon: '🧾', settlementOnly: true },
-  { href: '/users', label: 'משתמשים', icon: '👥', adminOnly: true },
-];
 
 interface SidebarProps {
   isOpen: boolean;
@@ -62,10 +20,8 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
   const { data: session } = useSession();
   const [dbStatus, setDbStatus] = useState<DbStatus | null>(null);
 
-  const isAdmin = session?.user?.role === 'admin' || session?.user?.role === 'super_admin';
   const settlementRole = session?.user?.role;
-  const isSettlementManager = settlementRole === 'admin' || settlementRole === 'super_admin' || settlementRole === 'program_manager';
-  const hasSettlementAccess = isSettlementManager || settlementRole === 'operator';
+  const isAdmin = settlementRole === 'admin' || settlementRole === 'super_admin';
   const displayName =
     session?.user?.firstName
       ? `${session.user.firstName} ${session.user.lastName ?? ''}`.trim()
@@ -81,24 +37,16 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
 
   const isOperator = settlementRole === 'operator';
 
-  const canSee = (item: NavItem) => {
-    if (isOperator) return operatorMayOpen(item.href);
-    if (item.adminOnly && !isAdmin) return false;
-    if (item.settlementOnly && !hasSettlementAccess) return false;
-    if (item.managerOnly && !isSettlementManager) return false;
-    return true;
-  };
-  const visibleItems = navItems
-    .map((e) => ('group' in e ? { ...e, items: e.items.filter(canSee) } : e))
-    .filter((e) => ('group' in e ? e.items.length > 0 : canSee(e)));
+  const visibleItems = navFor(settlementRole);
+  const active = activeHref(pathname);
 
   // קבוצה פתוחה כשאחד הדפים שלה פעיל; אפשר לפתוח ולסגור ידנית
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const isGroupOpen = (g: NavGroup) =>
-    openGroups[g.group] ?? g.items.some((i) => pathname === i.href);
+    openGroups[g.group] ?? g.items.some((i) => i.href === active);
 
   const renderLink = (item: NavItem, nested = false) => {
-    const isActive = pathname === item.href;
+    const isActive = item.href === active;
     return (
       <li key={item.href}>
         <Link
