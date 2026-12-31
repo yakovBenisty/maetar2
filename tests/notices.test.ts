@@ -20,9 +20,9 @@ test('one line per project with its own sign, and a net total', () => {
   assert.equal(n.lines[0].name, 'א');
 });
 
-test('newest first; a notice whose lines differ is mixed', () => {
+test('newest first; a notice with only some lines paid is partly paid', () => {
   const list = buildNotices([run('1', 'a', 5, 'paid'), run('1', 'b', -5, 'pending'), run('2', 'a', 7, 'paid', '2027-02-01')], projects);
-  assert.deepEqual(list.map((n) => [n._id, n.status, n.total]), [['2', 'paid', 7], ['1', 'mixed', 0]]);
+  assert.deepEqual(list.map((n) => [n._id, n.status, n.total]), [['2', 'paid', 7], ['1', 'partial', 0]]);
 });
 
 test('the printed document keeps the rows of the sheet, one column per project plus a total', () => {
@@ -40,4 +40,11 @@ test('the printed document keeps the rows of the sheet, one column per project p
 test('a notice with a negative total does not ask for a payment', () => {
   const doc = noticeDocument(buildNotices([run('1', 'a', -300, 'pending')], projects)[0]);
   assert.ok(!doc.request.includes('תשלום'));
+});
+
+test('a line paid with a smaller amount makes the notice partly paid', () => {
+  const [n] = buildNotices([{ ...run('1', 'a', 100, 'paid'), paid_total: 60 }, run('1', 'b', -30, 'paid')], projects);
+  assert.deepEqual([n.status, n.total, n.paid_total], ['partial', 70, 30]);
+  const [m] = buildNotices([run('1', 'a', 100, 'not_paid'), run('1', 'b', -30, 'pending')], projects);
+  assert.equal(m.status, 'mixed');
 });
