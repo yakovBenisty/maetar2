@@ -57,7 +57,7 @@ export interface SettlementBreakdown extends SettlementInputTotals {
   advancePct: number;
   advanceAmount: number;
   executionTotal: number; // סה"כ לתשלום בגין ביצוע ותקורה (כולל יתרת פתיחה)
-  receivablePending: number; // "כספים שעדיין לא התקבלו": ביצוע שחורג מתקציב ההפעלה — לא משולם עד שיתקבל תקציב
+  receivablePending: number; // "חריגה מתקציב" (בגיליון: "כספים שעדיין לא התקבלו"): ביצוע שמעבר לתקציב ההפעלה ולכספי ההורים — לא משולם
   calculatedTotal: number; // יתרה לתשלום למפעיל בדוח הנוכחי
   operatorBudgetIsNegative: boolean; // תקציב הפעלה שלילי — מצריך התרעה במסך, לא חסימה
 }
@@ -94,7 +94,7 @@ export function calculateSettlement(
 
   // נוסחאות גיליון ההתחשבנות ("סיכום דוח"):
   //   מקדמה = אחוז המקדמה × יתרת התקציב שטרם בוצעה  (=IF((תקציב-ביצוע)>1,(תקציב-ביצוע)*אחוז,0))
-  //   כספים שלא התקבלו = MAX(ביצוע - כספי הורים - תקציב, 0)
+  //   חריגה מתקציב = MAX(ביצוע - כספי הורים - תקציב, 0)
   const unexecutedBudget = operatorBudget - executionTotal;
   const advanceAmount = unexecutedBudget > 1 ? params.advancePct * unexecutedBudget : 0;
   const receivablePending = Math.max(executionTotal - totals.parentPaymentsTotal - operatorBudget, 0);
