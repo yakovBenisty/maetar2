@@ -6,6 +6,7 @@ import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import ExpenseUpload, { type ExpenseKind } from '@/app/components/ExpenseUpload';
 import IncomeByMonth, { type IncomeMonthsData } from '@/app/components/IncomeByMonth';
+import { chargeStatus, type ChargeStatus } from '@/lib/charges';
 import MultiSelectSearch from '@/app/components/MultiSelectSearch';
 
 type ReservationsMode = 'expense' | 'deduct';
@@ -137,6 +138,9 @@ interface RunRecord {
   paid_audit: { amount: number; note: string; updated_at: string; updated_by: string }[];
   created_at: string;
   created_by: string;
+  status?: ChargeStatus;
+  suggested_amount?: number;
+  paid_date?: string | null;
   source?: 'legacy_import' | 'server' | string;
   source_tab?: string;
   snapshot_date?: string;
@@ -177,7 +181,7 @@ function money(n: number): string {
   return (Math.abs(n) < 0.005 ? 0 : n).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-const TABS = ['מצב נוכחי', 'הכנסות משרד החינוך', 'פרמטרים', 'הוצאות וקיזוזים', 'דוחות התחשבנות'] as const;
+const TABS = ['מצב נוכחי', 'הכנסות משרד החינוך', 'פרמטרים', 'הוצאות וקיזוזים', 'הודעות חיוב ותשלומים'] as const;
 type Tab = typeof TABS[number];
 
 export default function ProjectDetailPage() {
@@ -228,6 +232,8 @@ export default function ProjectDetailPage() {
   const [editRashutSplitValue, setEditRashutSplitValue] = useState('');
 
   const [creatingRun, setCreatingRun] = useState(false);
+  const [pendingCharge, setPendingCharge] = useState<{ id: string; amount: number; issuedAt: string } | null>(null);
+  const [editDate, setEditDate] = useState('');
   const [editingRunId, setEditingRunId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState('');
   const [editNote, setEditNote] = useState('');
@@ -255,7 +261,7 @@ export default function ProjectDetailPage() {
   const loadBreakdown = useCallback(async () => {
     const res = await fetch(`/api/settlement/preview?project_id=${id}`);
     const data = await res.json();
-    if (res.ok) { setBreakdown(data.breakdown); setIncomeInfo(data.incomeInfo ?? null); setCategories(data.categories ?? []); }
+    if (res.ok) { setBreakdown(data.breakdown); setIncomeInfo(data.incomeInfo ?? null); setCategories(data.categories ?? []); setPendingCharge(data.pendingCharge ?? null); }
   }, [id]);
 
   const loadIncome = useCallback(async () => {
@@ -466,48 +472,61 @@ export default function ProjectDetailPage() {
   }
 
   async function handleCreateRun() {
-    if (!confirm('להפיק דוח התחשבנות חדש (snapshot) לפי המצב הנוכחי?')) return;
+    if (!breakdown) return;
+    const replace = pendingCharge !== null;
+    const question = replace
+      ? `יש הודעת חיוב שממתינה לתשלום בסך ${money(pendingCharge.amount)} ₪. להוציא הודעה חדשה במקומה, בסך ${money(breakdown.calculatedTotal)} ₪?`
+      : `להוציא הודעת חיוב בסך ${money(breakdown.calculatedTotal)} ₪? היתרה תרד רק אחרי שתאשר ששולם.`;
+    if (!confirm(question)) return;
     setCreatingRun(true);
     setError('');
     try {
       const res = await fetch('/api/settlement/runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: id }),
+        body: JSON.stringify({ project_id: id, replace_pending: replace }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה');
-      loadRuns();
-      loadBreakdown();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'שגיאה');
     } finally {
       setCreatingRun(false);
+      loadRuns();
+      loadBreakdown();
     }
   }
 
+  /** פותח אישור תשלום עם הסכום המוצע; ברשומות ישנות — עם הסכום שנרשם. */
   function openEditPaid(r: RunRecord) {
     setEditingRunId(r._id);
-    setEditAmount(String(r.paid_total));
+    setEditAmount(String(r.status === 'pending' ? r.suggested_amount ?? 0 : r.paid_total));
+    setEditDate(new Date().toLocaleDateString('en-CA'));
     setEditNote('');
   }
 
-  async function handleSavePaid() {
-    if (!editingRunId) return;
+  async function updateRun(r: RunRecord, body: Record<string, unknown>) {
+    setError('');
     try {
-      const res = await fetch(`/api/settlement/runs/${editingRunId}`, {
+      const res = await fetch(`/api/settlement/runs/${r._id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paid_total: Number(editAmount), note: editNote }),
+        body: JSON.stringify(body),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה');
       setEditingRunId(null);
-      loadRuns();
-      loadBreakdown();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'שגיאה');
     }
+    loadRuns();
+    loadBreakdown();
+  }
+
+  function handleSavePaid(r: RunRecord) {
+    const amount = Number(editAmount);
+    if (r.suggested_amount != null && amount > r.suggested_amount && !confirm(`הסכום גבוה מהמוצע (${money(r.suggested_amount)} ₪). לאשר בכל זאת?`)) return;
+    updateRun(r, { ...(r.status ? { action: 'paid', paid_date: editDate } : {}), paid_total: amount, note: editNote });
   }
 
   if (status === 'loading' || !hasAccess || !project) {
@@ -673,6 +692,11 @@ export default function ProjectDetailPage() {
                 <Row label={'סה"כ שולם עד היום'} value={-breakdown.previouslyPaidTotal} />
                 <Row label={'= סה"כ יתרה לתשלום למפעיל'} value={breakdown.calculatedTotal} strong highlight />
               </div>
+              {pendingCharge && (
+                <div className="p-3 bg-[#ddf4ff] border border-[#54aeff] rounded-lg text-sm text-[#0550ae]">
+                  מתוך היתרה, {money(pendingCharge.amount)} ₪ כבר בהודעת חיוב מ-{new Date(pendingCharge.issuedAt).toLocaleDateString('he-IL')} שממתינה לאישור תשלום.
+                </div>
+              )}
               {breakdown.reservationsTotal !== 0 && params.length > 0 && !params.some((p) => p.reservations_mode) && (
                 <div className="p-3 bg-[#fff8c5] border border-[#9a6700] rounded-lg text-sm text-[#9a6700]">
                   ⚠️ לא הוגדר איך לטפל בשיריונים, ולכן הם מקוזזים במלואם. בגיליונות ניצנים והקייטנות הם נספרים כהוצאה — ניתן לקבוע זאת בלשונית &quot;פרמטרים&quot;.
@@ -1010,9 +1034,9 @@ export default function ProjectDetailPage() {
       {tab === 'הוצאות וקיזוזים' && (() => {
         const kindOptions: { kind: ExpenseKind; label: string; canEdit: boolean }[] = [
           { kind: 'operator_expense', label: 'הוצאות מפעיל', canEdit: canManage || role === 'operator' },
-          { kind: 'rashut_expense', label: 'הוצאות רשות', canEdit: canManage },
-          { kind: 'reservation', label: 'שיריונים', canEdit: canManage },
-          { kind: 'parent_payment', label: 'כספי הורים (קיזוז)', canEdit: canManage },
+          ...(canManage ? [{ kind: 'rashut_expense' as ExpenseKind, label: 'הוצאות רשות', canEdit: true }] : []),
+          { kind: 'reservation', label: 'שיריונים', canEdit: true },
+          ...(canManage ? [{ kind: 'parent_payment' as ExpenseKind, label: 'כספי הורים (קיזוז)', canEdit: true }] : []),
         ];
         const current = kindOptions.find((k) => k.kind === expenseKind) ?? kindOptions[0];
         return (
@@ -1033,19 +1057,19 @@ export default function ProjectDetailPage() {
                 ))}
               </div>
             </div>
-            <ExpenseUpload projectId={id} kind={current.kind} label={current.label} canEdit={current.canEdit} locked={locked} onChanged={loadBreakdown} />
+            <ExpenseUpload projectId={id} kind={current.kind} label={current.label} canEdit={current.canEdit} isManager={canManage} locked={locked} onChanged={loadBreakdown} />
           </div>
         );
       })()}
 
-      {tab === 'דוחות התחשבנות' && (
+      {tab === 'הודעות חיוב ותשלומים' && (
         <div className="space-y-4">
           {canManage && (
             <button onClick={handleCreateRun} disabled={creatingRun || locked} className="px-4 py-2 bg-[#1f883d] text-white text-sm font-medium rounded-lg hover:bg-[#1a7f37] disabled:opacity-50">
-              {creatingRun ? 'מפיק...' : '+ הפק דוח התחשבנות חדש'}
+              {creatingRun ? 'מוציא...' : '+ הוצא הודעת חיוב'}
             </button>
           )}
-          {locked && canManage && <p className="text-xs text-[#9a6700]">הפרויקט נעול — לא ניתן להפיק דוח חדש.</p>}
+          {locked && canManage && <p className="text-xs text-[#9a6700]">הפרויקט נעול — לא ניתן להוציא הודעת חיוב.</p>}
 
           <div className="bg-white border border-[#d1d9e0] rounded-xl overflow-hidden">
             <table className="w-full text-sm">
@@ -1057,13 +1081,13 @@ export default function ProjectDetailPage() {
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">קיזוזים</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">שולם מצטבר</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">יתרה לתשלום</th>
-                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">מקור</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">סטטוס</th>
                   <th className="px-4 py-2"></th>
                 </tr>
               </thead>
               <tbody>
                 {runs.length === 0 ? (
-                  <tr><td colSpan={8} className="px-4 py-4 text-center text-xs text-[#636c76]">אין דוחות עדיין</td></tr>
+                  <tr><td colSpan={8} className="px-4 py-4 text-center text-xs text-[#636c76]">אין הודעות חיוב עדיין</td></tr>
                 ) : runs.map((r) => (
                   <Fragment key={r._id}>
                     <tr className="border-b border-[#f0f3f6]">
@@ -1075,22 +1099,28 @@ export default function ProjectDetailPage() {
                       <td className="px-4 py-2 font-mono text-[#cf222e]">{money(-runOffsets(r))}</td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">
                         {editingRunId === r._id ? (
-                          <div className="flex items-center gap-1">
-                            <input type="number" step="0.01" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className="w-24 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <input aria-label="סכום ששולם" type="number" step="0.01" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className="w-28 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />
+                            {r.status && <input aria-label="תאריך תשלום" type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)} className="border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />}
                             <input value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder="הערה" className="w-24 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />
-                            <button onClick={handleSavePaid} className="text-xs text-[#1a7f37]">שמור</button>
+                            <button onClick={() => handleSavePaid(r)} className="text-xs text-[#1a7f37] font-medium">{r.status ? 'אשר ששולם' : 'שמור'}</button>
                             <button onClick={() => setEditingRunId(null)} className="text-xs text-[#636c76]">ביטול</button>
                           </div>
                         ) : money(runPaidCumulative(r))}
                       </td>
                       <td className="px-4 py-2 font-mono font-bold text-[#1f2328]">{money(runBalance(r))}</td>
-                      <td className="px-4 py-2 text-xs text-[#636c76]">{r.source === 'legacy_import' ? `היסטורי (${r.source_tab})` : 'רגיל'}</td>
+                      <td className="px-4 py-2 text-xs">{isLegacy(r) ? <span className="text-[#636c76]">היסטורי ({r.source_tab})</span> : <ChargeBadge run={r} />}</td>
                       <td className="px-4 py-2 whitespace-nowrap">
                         <button onClick={() => setExpandedRunId(expandedRunId === r._id ? null : r._id)} className="text-xs text-[#0969da] hover:underline">
                           {expandedRunId === r._id ? 'סגור פרטים' : 'פתח פרטים'}
                         </button>
-                        {canManage && !isLegacy(r) && editingRunId !== r._id && (
-                          <button onClick={() => openEditPaid(r)} className="text-xs text-[#0969da] hover:underline mr-2">עדכן תשלום</button>
+                        {canManage && !locked && !isLegacy(r) && editingRunId !== r._id && (
+                          <>
+                            {r.status === 'pending' && <button onClick={() => openEditPaid(r)} className="text-xs text-white bg-[#1f883d] rounded px-2 py-0.5 mr-2">שולם</button>}
+                            {r.status === 'pending' && <button onClick={() => confirm('לסמן שההודעה לא שולמה ולסגור אותה? היתרה לא תשתנה.') && updateRun(r, { action: 'not_paid' })} className="text-xs border border-[#d1d9e0] rounded px-2 py-0.5 mr-1">לא שולם</button>}
+                            {(r.status === 'paid' || r.status === 'not_paid') && <button onClick={() => confirm('להחזיר את ההודעה למצב ממתין לתשלום?') && updateRun(r, { action: 'reopen' })} className="text-xs text-[#0969da] hover:underline mr-2">בטל סימון</button>}
+                            {!r.status && <button onClick={() => openEditPaid(r)} className="text-xs text-[#0969da] hover:underline mr-2">עדכן תשלום</button>}
+                          </>
                         )}
                       </td>
                     </tr>
@@ -1136,6 +1166,22 @@ function LegacyRunDetails({ run }: { run: RunRecord }) {
   );
 }
 
+const CHARGE_LABELS: Record<ChargeStatus, { text: string; color: string }> = {
+  pending: { text: 'ממתין לתשלום', color: 'bg-[#fff8c5] text-[#9a6700]' },
+  paid: { text: 'שולם', color: 'bg-[#dafbe1] text-[#1a7f37]' },
+  not_paid: { text: 'לא שולם', color: 'bg-[#fff0f0] text-[#cf222e]' },
+  replaced: { text: 'הוחלפה', color: 'bg-[#f0f3f6] text-[#636c76]' },
+};
+
+function ChargeBadge({ run }: { run: RunRecord }) {
+  const { text, color } = CHARGE_LABELS[chargeStatus(run)];
+  return (
+    <span className={`inline-block px-2 py-0.5 rounded-full ${color}`}>
+      {text}{run.paid_date ? ` ${new Date(run.paid_date).toLocaleDateString('he-IL')}` : ''}
+    </span>
+  );
+}
+
 function LiveRunDetails({ run }: { run: RunRecord }) {
   const b = run.breakdown;
   const ministry = n0(b.ministryDeductionsTotal);
@@ -1155,8 +1201,8 @@ function LiveRunDetails({ run }: { run: RunRecord }) {
       <Row label="קיזוז כספי הורים" value={-n0(b.parentPaymentsTotal)} />
       <Row label="כספים שעדיין לא התקבלו" value={-n0(b.receivablePending)} />
       <Row label="שולם בדוחות קודמים" value={-n0(b.previouslyPaidTotal)} />
-      <Row label="= לתשלום בדוח זה" value={n0(b.calculatedTotal)} strong highlight />
-      <Row label="שולם בפועל עבור דוח זה" value={-n0(run.paid_total)} />
+      <Row label="= לתשלום בהודעה זו" value={n0(b.calculatedTotal)} strong highlight />
+      <Row label="שולם בפועל עבור הודעה זו" value={-n0(run.paid_total)} />
       <Row label="= יתרה לתשלום" value={runBalance(run)} strong />
     </div>
   );

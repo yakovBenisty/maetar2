@@ -32,6 +32,13 @@ async function build(db: Db): Promise<void> {
       console.error(`[indexes] ${coll}.${name} failed:`, e instanceof Error ? e.message : e)
     }
   }
+  try {
+    // הודעת חיוב ממתינה אחת לפרויקט — ראו app/api/settlement/runs
+    await db.collection('SETTLEMENT_RUNS').createIndex({ project_id: 1 }, { name: 'one_pending', unique: true, partialFilterExpression: { status: 'pending' } })
+    await db.collection('EXPENSE_ENTRIES').createIndex({ project_id: 1, kind: 1 }, { name: 'project_kind' })
+  } catch (e) {
+    console.error('[indexes] settlement failed:', e instanceof Error ? e.message : e)
+  }
   console.log('[indexes] ensured')
 }
 

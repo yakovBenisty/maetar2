@@ -108,34 +108,56 @@ export interface KeyFields {
 }
 
 /**
- * מזהה המסמך של השורה. הוא מזהה *מסמך* ולא שורה: תלוש אחד מתפרס על כמה סעיפים וחשבונית אחת
- * על כמה חשבונות נגדיים, ולכן כמה שורות באותה טעינה חולקות מזהה — ראו planUpload.
+ * מזהה המסמך של השורה: שכר = ת.ז + חודש עבודה, חשבונית = מספר + תאריך. הוא מזהה *מסמך* ולא
+ * שורה: תלוש אחד מתפרס על כמה סעיפים וחשבונית אחת על כמה חשבונות נגדיים, ולכן כמה שורות
+ * באותה טעינה חולקות מזהה — ראו planUpload.
  */
 export function buildRowKey(row: KeyFields): { key: string; error?: string } {
   if (row.amount == null || !Number.isFinite(row.amount)) return { key: '', error: 'סכום חסר או לא מספרי' };
   if (row.nature === 'salary') {
-    if (!row.tz || !row.salary_month) return { key: '', error: 'שורת שכר חייבת ת.ז וחודש שכר' };
+    if (!row.tz || !row.salary_month) return { key: '', error: 'שורת שכר חייבת ת.ז וחודש עבודה' };
     return { key: `salary|${row.tz}|${row.salary_month}` };
   }
   if (row.nature === 'invoice') {
-    if (!row.invoice_number || !row.tax_id) return { key: '', error: 'שורת חשבונית חייבת מספר מסמך ומספר ספק/ח.פ' };
-    return { key: `invoice|${row.invoice_number}|${row.tax_id}` };
+    if (!row.invoice_number || !row.date) return { key: '', error: 'שורת חשבונית חייבת מספר חשבונית ותאריך' };
+    return { key: `invoice|${row.invoice_number}|${row.date}` };
   }
   if (!row.description) return { key: '', error: 'שורה כללית חייבת פרוט' };
   return { key: `other|${row.date ?? ''}|${row.description}|${row.amount}` };
 }
 
 export type RowStatus = 'imported' | 'skipped' | 'replaced' | 'invalid';
+export interface RowPlan {
+  key: string;
+  status: RowStatus;
+  error?: string;
+  warning?: string;
+}
+
+/** אותו מספר ותאריך אצל שני ספקים שונים הם שני מסמכים, לא כפילות. ספק חסר נחשב תואם. */
+export const sameSupplier = (a?: string, b?: string) => !a || !b || a === b;
 
 /**
- * החלטה לכל שורה. כפילות נבדקת רק מול מה שכבר נטען בעבר (existingKeys): שורות שחולקות מזהה
- * באותה טעינה הן פירוט של אותו מסמך וכולן נקלטות — קודם נקלטה רק הראשונה וההוצאה נספרה בחסר.
+ * החלטה לכל שורה. כפילות נבדקת רק מול מה שכבר נטען בעבר (existing): שורות שחולקות מזהה
+ * באותה טעינה הן פירוט של אותו מסמך וכולן נקלטות.
  */
-export function planUpload(rows: KeyFields[], existingKeys: Set<string>, replace: boolean): { key: string; status: RowStatus; error?: string }[] {
-  return rows.map((row) => {
-    const { key, error } = buildRowKey(row);
+export function planUpload(rows: KeyFields[], existing: { key: string; tax_id?: string }[], replace: boolean): RowPlan[] {
+  const suppliers = new Map<string, Set<string>>();
+  const note = (key: string, tax?: string) => suppliers.set(key, (suppliers.get(key) ?? new Set()).add(tax ?? ''));
+  existing.forEach((e) => note(e.key, e.tax_id));
+  const known = new Map([...suppliers].map(([k, v]) => [k, [...v]]));
+
+  const keys = rows.map((row) => {
+    const k = buildRowKey(row);
+    if (k.key) note(k.key, row.tax_id);
+    return k;
+  });
+  return rows.map((row, i) => {
+    const { key, error } = keys[i];
     if (error) return { key: '', status: 'invalid', error };
-    if (!existingKeys.has(key)) return { key, status: 'imported' };
-    return { key, status: replace ? 'replaced' : 'skipped' };
+    const named = [...suppliers.get(key)!].filter(Boolean);
+    const warning = row.nature === 'invoice' && named.length > 1 ? `חשבונית ${row.invoice_number} מופיעה באותו תאריך אצל כמה ספקים` : undefined;
+    const exists = (known.get(key) ?? []).some((tax) => sameSupplier(tax, row.tax_id));
+    return { key, status: !exists ? 'imported' : replace ? 'replaced' : 'skipped', ...(warning ? { warning } : {}) };
   });
 }

@@ -3,15 +3,16 @@ import { ObjectId } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole, canManageSettlement } from '@/lib/settlement-auth';
+import { getProjectAccess } from '@/lib/expense-access';
 import { extraParamFields, validateParamsBody, type ParamsBody } from '@/lib/project-params';
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   const role = getSettlementRole(session);
-  if (!role) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
   const { id } = await params;
   const db = await getDb();
+  const access = await getProjectAccess(db, id, role, session?.user?.email);
+  if ('error' in access) return NextResponse.json({ error: access.error }, { status: access.status });
   const history = await db
     .collection('PROJECT_PARAMS')
     .find({ project_id: id })

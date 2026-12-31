@@ -1,93 +1,61 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ObjectId } from 'mongodb';
+import type { Document } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole } from '@/lib/settlement-auth';
+import { checkWritable, getProjectAccess } from '@/lib/expense-access';
+import { FIELDS, headerSignature, type ColumnMap } from '@/lib/expense-columns';
+import type { ExpenseNature } from '@/lib/expense-parse';
 
 export type ExpenseKind = 'operator_expense' | 'rashut_expense' | 'reservation' | 'parent_payment';
 
-/** שכר: מזהה = ת.ז + חודש שכר. חשבונית: מספר מסמך + ספק. כללי: שורה בלי מזהה (סכום מרוכז, כספי הורים). */
-export type { ExpenseNature } from '@/lib/expense-parse';
-import type { ExpenseNature } from '@/lib/expense-parse';
-
-export interface UploadMappingDoc {
-  _id?: ObjectId;
-  kind: ExpenseKind;
-  label: string;
+export interface SavedMapping {
   nature: ExpenseNature;
-  amount_column: string;
-  category?: string;
-  description_column?: string;
-  // nature=invoice
-  date_column?: string;
-  invoice_number_column?: string;
-  tax_id_column?: string;
-  // nature=salary
-  tz_column?: string;
-  salary_month_column?: string;
-  created_at?: Date;
-  updated_at?: Date;
+  columns: ColumnMap;
+  category: string;
 }
 
+/** זיכרון העמודות שייך לספק, כדי שיחול על כל הפרויקטים שלו; בלי ספק — לפרויקט. */
+const ownerOf = (project: Document) => String(project.operator_name || project._id);
+
+/** התאמות עמודות שאושרו בעבר לקובץ עם אותן כותרות. */
 export async function GET(req: NextRequest) {
   const session = await auth();
-  const role = getSettlementRole(session);
-  if (!role) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
-  const kind = req.nextUrl.searchParams.get('kind');
+  const q = req.nextUrl.searchParams;
   const db = await getDb();
-  const mappings = await db
-    .collection('UPLOAD_MAPPINGS')
-    .find(kind ? { kind } : {})
-    .sort({ label: 1 })
-    .toArray();
+  const access = await getProjectAccess(db, q.get('project_id') ?? '', getSettlementRole(session), session?.user?.email);
+  if ('error' in access) return NextResponse.json({ error: access.error }, { status: access.status });
 
-  return NextResponse.json({ mappings: mappings.map((m) => ({ ...m, _id: String(m._id) })) });
+  const docs = await db
+    .collection('UPLOAD_MAPPINGS')
+    .find({ owner: ownerOf(access.project), kind: q.get('kind') }, { projection: { signature: 1, nature: 1, columns: 1, category: 1 } })
+    .toArray();
+  return NextResponse.json({ mappings: docs.map(({ _id, ...m }) => ({ ...m, _id: String(_id) })) });
 }
 
 export async function POST(req: NextRequest) {
   const session = await auth();
-  const role = getSettlementRole(session);
-  if (!role) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
-  const body = await req.json() as UploadMappingDoc & { _id?: string };
-  const { _id, kind, label, nature, category, amount_column, description_column, date_column, invoice_number_column, tax_id_column, tz_column, salary_month_column } = body;
-
-  if (!kind || !label || !nature || !amount_column) {
-    return NextResponse.json({ ok: false, error: 'חסרים שדות חובה (סוג, שם, מהות, עמודת סכום)' }, { status: 400 });
+  const body = (await req.json()) as { project_id: string; kind: ExpenseKind; nature: ExpenseNature; headers: string[]; columns: ColumnMap; category?: string };
+  const fields = FIELDS[body.nature];
+  if (!fields || !Array.isArray(body.headers) || !body.columns) {
+    return NextResponse.json({ ok: false, error: 'חסרים שדות חובה' }, { status: 400 });
   }
-  if (nature === 'salary' && (!tz_column || !salary_month_column)) {
-    return NextResponse.json({ ok: false, error: 'במיפוי שכר יש לבחור עמודת ת.ז ועמודת חודש שכר' }, { status: 400 });
-  }
-  if (nature === 'invoice' && (!invoice_number_column || !tax_id_column || !date_column)) {
-    return NextResponse.json({ ok: false, error: 'במיפוי חשבונית יש לבחור עמודת מספר חשבונית, עמודת ח.פ/ת.ז ועמודת תאריך' }, { status: 400 });
-  }
-
-  if (nature === 'other' && !description_column) {
-    return NextResponse.json({ ok: false, error: 'במיפוי כללי יש לבחור עמודת פרוט' }, { status: 400 });
-  }
-
   const db = await getDb();
-  const doc = {
-    kind,
-    label,
-    nature,
-    amount_column,
-    category: category ?? '',
-    description_column: description_column ?? '',
-    date_column: date_column ?? '',
-    invoice_number_column: invoice_number_column ?? '',
-    tax_id_column: tax_id_column ?? '',
-    tz_column: tz_column ?? '',
-    salary_month_column: salary_month_column ?? '',
-    updated_at: new Date(),
-  };
-
-  if (_id) {
-    await db.collection('UPLOAD_MAPPINGS').updateOne({ _id: new ObjectId(_id) }, { $set: doc });
-    return NextResponse.json({ ok: true, id: _id });
+  const access = await getProjectAccess(db, body.project_id, getSettlementRole(session), session?.user?.email);
+  const denied = 'error' in access ? access : checkWritable(access, body.kind);
+  if ('error' in access || denied) {
+    const e = denied as { error: string; status: number };
+    return NextResponse.json({ ok: false, error: e.error }, { status: e.status });
   }
 
-  const result = await db.collection('UPLOAD_MAPPINGS').insertOne({ ...doc, created_at: new Date() });
-  return NextResponse.json({ ok: true, id: String(result.insertedId) });
+  const headers = body.headers.map(String);
+  const columns = Object.fromEntries(
+    fields.map((f) => [f.name, body.columns[f.name]]).filter(([, column]) => typeof column === 'string' && headers.includes(column)),
+  );
+  await db.collection('UPLOAD_MAPPINGS').updateOne(
+    { owner: ownerOf(access.project), kind: body.kind, nature: body.nature, signature: headerSignature(headers) },
+    { $set: { columns, category: String(body.category ?? '').trim(), updated_at: new Date(), updated_by: session?.user?.email ?? '' } },
+    { upsert: true },
+  );
+  return NextResponse.json({ ok: true });
 }

@@ -4,6 +4,7 @@ import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole } from '@/lib/settlement-auth';
 import { computeProjectStatus } from '@/lib/settlement-compute';
+import { OPERATOR_KINDS } from '@/lib/expense-access';
 
 export async function GET(req: NextRequest) {
   const session = await auth();
@@ -23,6 +24,8 @@ export async function GET(req: NextRequest) {
     }
 
     const status = await computeProjectStatus(projectId);
+    // פירוט הוצאות הרשות וכספי ההורים אינו גלוי לספק, רק הסכומים שבחישוב
+    if (role === 'operator') status.categories = status.categories.filter((c) => OPERATOR_KINDS.includes(c.kind));
     return NextResponse.json(status);
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'שגיאה' }, { status: 500 });

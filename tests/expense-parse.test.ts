@@ -31,15 +31,29 @@ test('pasted text with quoted cells', () => {
 });
 
 const salary = (amount: number | null): KeyFields => ({ nature: 'salary', tz: '1', salary_month: '2026-01', amount });
+const invoice = (tax_id: string, date: string | null = '2026-01-05'): KeyFields => ({ nature: 'invoice', invoice_number: '10', date, tax_id, amount: 5 });
+const statuses = (rows: KeyFields[], existing: { key: string; tax_id?: string }[] = [], replace = false) => planUpload(rows, existing, replace).map((r) => r.status);
+
 test('every component of one payslip is loaded, and a second upload is recognised', () => {
-  const first = planUpload([salary(100), salary(20)], new Set(), false);
+  const first = planUpload([salary(100), salary(20)], [], false);
   assert.deepEqual(first.map((r) => r.status), ['imported', 'imported']);
-  const known = new Set(first.map((r) => r.key));
-  assert.deepEqual(planUpload([salary(100)], known, false)[0].status, 'skipped');
-  assert.deepEqual(planUpload([salary(100)], known, true)[0].status, 'replaced');
+  assert.deepEqual(statuses([salary(100)], first), ['skipped']);
+  assert.deepEqual(statuses([salary(100)], first, true), ['replaced']);
+});
+
+test('an invoice is identified by its number and date', () => {
+  const existing = [{ key: 'invoice|10|2026-01-05', tax_id: '55' }];
+  assert.deepEqual(statuses([invoice('55'), invoice(''), invoice('55', '2026-01-06')], existing), ['skipped', 'skipped', 'imported']);
+});
+
+test('the same number and date at another supplier is loaded with a warning', () => {
+  const [r] = planUpload([invoice('66')], [{ key: 'invoice|10|2026-01-05', tax_id: '55' }], false);
+  assert.equal(r.status, 'imported');
+  assert.match(r.warning ?? '', /כמה ספקים/);
+  assert.equal(planUpload([invoice('55'), invoice('66')], [], false).filter((x) => x.warning).length, 2);
 });
 
 test('rows that cannot be identified are reported, not loaded as zero', () => {
-  const rows: KeyFields[] = [salary(null), { nature: 'invoice', amount: 5 }, { nature: 'other', amount: 5 }, { nature: 'other', amount: 5, description: 'אבטחה' }];
-  assert.deepEqual(planUpload(rows, new Set(), false).map((r) => r.status), ['invalid', 'invalid', 'invalid', 'imported']);
+  assert.deepEqual(statuses([salary(null), invoice('55', null), { nature: 'other', amount: 5 }, { nature: 'other', amount: 5, description: 'אבטחה' }]),
+    ['invalid', 'invalid', 'invalid', 'imported']);
 });

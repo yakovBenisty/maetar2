@@ -39,6 +39,8 @@ export interface ProjectStatus {
   breakdown: SettlementBreakdown;
   incomeInfo: IncomeInfo;
   categories: CategoryTotal[];
+  /** הודעת חיוב שהוצאה ועוד לא אושר ששולמה; לא ירדה מהיתרה */
+  pendingCharge: { id: string; amount: number; issuedAt: Date } | null;
 }
 
 export interface IncomeInfo {
@@ -113,7 +115,7 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
       sumExpenseKind(db, projectId, 'parent_payment'),
       db
         .collection('SETTLEMENT_RUNS')
-        .find({ project_id: projectId }, { projection: { source: 1, paid_total: 1, snapshot_date: 1, created_at: 1 } })
+        .find({ project_id: projectId }, { projection: { source: 1, paid_total: 1, snapshot_date: 1, created_at: 1, status: 1, suggested_amount: 1 } })
         .toArray(),
       getActiveParams(projectId),
       getCategoryTotals(db, projectId),
@@ -159,6 +161,8 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
     .filter((r) => r.source !== 'legacy_import')
     .reduce((sum, r) => sum + (Number(r.paid_total) || 0), 0);
 
+  const pending = allRuns.find((r) => r.status === 'pending');
+
   const breakdown = calculateSettlement(
     {
       incomeTotal: creditIncome + advances.manualAdvanceTotal,
@@ -186,5 +190,6 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
     breakdown,
     incomeInfo,
     categories,
+    pendingCharge: pending ? { id: String(pending._id), amount: Number(pending.suggested_amount) || 0, issuedAt: pending.created_at } : null,
   };
 }

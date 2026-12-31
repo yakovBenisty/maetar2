@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ObjectId } from 'mongodb';
+import { MongoServerError, ObjectId } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole, canManageSettlement } from '@/lib/settlement-auth';
+import { chargeAmount, type ChargeStatus } from '@/lib/charges';
 import { computeProjectStatus } from '@/lib/settlement-compute';
 import type { SettlementBreakdown } from '@/lib/settlement';
 
@@ -10,8 +11,11 @@ export interface SettlementRunDoc {
   _id?: ObjectId;
   project_id: string;
   breakdown: SettlementBreakdown;
+  status: ChargeStatus;
+  suggested_amount: number;
   paid_total: number;
-  paid_audit: { amount: number; note: string; updated_at: Date; updated_by: string }[];
+  paid_date: Date | null;
+  paid_audit: { action: string; amount: number; note: string; updated_at: Date; updated_by: string }[];
   created_at: Date;
   created_by: string;
 }
@@ -49,13 +53,16 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ runs: runs.map((r) => ({ ...r, _id: String(r._id) })) });
 }
 
-/** מפיק ושומר דוח התחשבנות חדש (snapshot) — רק מנהל תוכנית, לפי PRD סעיף 3. */
+/**
+ * מוציא הודעת חיוב: snapshot של החישוב עם סכום מוצע, בסטטוס ממתין. רק מנהל תוכנית.
+ * לכל פרויקט הודעה ממתינה אחת: הודעה שנייה הייתה כוללת שוב את אותו סכום.
+ */
 export async function POST(req: NextRequest) {
   const session = await auth();
   const role = getSettlementRole(session);
   if (!canManageSettlement(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-  const body = await req.json() as { project_id: string };
+  const body = await req.json() as { project_id: string; replace_pending?: boolean };
   if (!body.project_id) return NextResponse.json({ ok: false, error: 'חסר project_id' }, { status: 400 });
 
   const db = await getDb();
@@ -65,23 +72,40 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'הפרויקט נעול — לא ניתן להפיק דוח חדש' }, { status: 400 });
   }
 
-  const { breakdown } = await computeProjectStatus(body.project_id);
+  const col = db.collection('SETTLEMENT_RUNS');
+  const pending = await col.findOne({ project_id: body.project_id, status: 'pending' });
+  if (pending && !body.replace_pending) {
+    return NextResponse.json({ ok: false, pending: true, error: `כבר יש הודעת חיוב שממתינה לתשלום בסך ${pending.suggested_amount}` }, { status: 409 });
+  }
 
-  // ברירת מחדל: הדוח מופק כ"שולם במלואו" (תואם לזרימת העבודה הרגילה — תשלום
-  // מלא בעת ההפקה); ניתן לערוך בדיעבד אם בפועל שולם סכום אחר (תשלום חלקי).
-  // יתרה שלילית (המפעיל קיבל יותר מהמגיע) אינה תשלום — נרשם 0.
-  const defaultPaid = Math.max(breakdown.calculatedTotal, 0);
+  const { breakdown } = await computeProjectStatus(body.project_id);
+  const amount = chargeAmount(breakdown.calculatedTotal);
+  if (amount === null) return NextResponse.json({ ok: false, error: 'אין יתרה לתשלום בפרויקט' }, { status: 400 });
+
   const now = new Date();
   const createdBy = session?.user?.email ?? '';
+  const audit = (action: string, value: number) => ({ action, amount: value, note: '', updated_at: now, updated_by: createdBy });
+  if (pending) {
+    await col.updateOne({ _id: pending._id, status: 'pending' }, { $set: { status: 'replaced' }, $push: { paid_audit: audit('replaced', 0) } as never });
+  }
   const doc: SettlementRunDoc = {
     project_id: body.project_id,
     breakdown,
-    paid_total: defaultPaid,
-    paid_audit: [{ amount: defaultPaid, note: 'ברירת מחדל: שולם במלואו בעת הפקת הדוח', updated_at: now, updated_by: createdBy }],
+    status: 'pending',
+    suggested_amount: amount,
+    paid_total: 0,
+    paid_date: null,
+    paid_audit: [audit('issued', amount)],
     created_at: now,
     created_by: createdBy,
   };
-
-  const result = await db.collection('SETTLEMENT_RUNS').insertOne(doc);
-  return NextResponse.json({ ok: true, id: String(result.insertedId), run: { ...doc, _id: String(result.insertedId) } });
+  try {
+    const result = await col.insertOne(doc);
+    return NextResponse.json({ ok: true, id: String(result.insertedId) });
+  } catch (e) {
+    if (e instanceof MongoServerError && e.code === 11000) {
+      return NextResponse.json({ ok: false, pending: true, error: 'הודעת חיוב אחרת הוצאה באותו רגע. רענן את המסך.' }, { status: 409 });
+    }
+    throw e;
+  }
 }

@@ -1,39 +1,21 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { parseAmount, parseDate, parseMonth, parsePasted, toTable, type ExpenseNature, type ParsedTable } from '@/lib/expense-parse';
+import { Fragment, useCallback, useEffect, useState } from 'react';
+import { parseAmount, type ExpenseNature } from '@/lib/expense-parse';
+import { FIELDS, type FieldName } from '@/lib/expense-columns';
+import type { ExpenseKind } from '@/app/api/expenses/mappings/route';
+import ExpenseImport, { NATURE_LABELS, type UploadedFile } from './ExpenseImport';
 
-export type ExpenseKind = 'operator_expense' | 'rashut_expense' | 'reservation' | 'parent_payment';
+export type { ExpenseKind };
 
-const NATURE_LABELS: Record<ExpenseNature, string> = { invoice: 'חשבונית / הזמנה', salary: 'שכר', other: 'כללי (סכום ופרוט)' };
-const NATURE_HINTS: Record<ExpenseNature, string> = {
-  invoice: 'מזהה המסמך: מספר חשבונית או הזמנה + מספר ספק/ח.פ. כמה שורות של אותה חשבונית נטענות כולן.',
-  salary: 'מזהה המסמך: ת.ז + חודש שכר. כל סעיפי השכר של אותו עובד באותו חודש נטענים.',
-  other: 'לשורות בלי מספר מסמך: סכום מרוכז, כספי הורים, אבטחה.',
-};
-/** בהוצאות יש כמה קטגוריות, ולכן המשתמש בוחר; ברירת מחדל שגויה הייתה מסווגת חשבוניות כשכר. */
-const defaultCategory = (kind: ExpenseKind) => (kind === 'reservation' || kind === 'parent_payment' ? CATEGORIES[kind][0] : '');
 const CATEGORIES: Record<ExpenseKind, string[]> = {
   operator_expense: ['שכר', 'רכש', 'חוגים', 'שכר חוגים', 'השתלמויות'],
   rashut_expense: ['שכר סייעות', 'רכש עירייה', 'אבטחה', 'הזנה'],
   reservation: ['שיריונים', 'שיריונים חוגים'],
   parent_payment: ['כספי הורים'],
 };
-
-interface MappingDoc {
-  _id: string;
-  kind: ExpenseKind;
-  label: string;
-  nature: ExpenseNature;
-  amount_column: string;
-  description_column: string;
-  date_column: string;
-  invoice_number_column: string;
-  tax_id_column: string;
-  tz_column: string;
-  salary_month_column: string;
-  category?: string;
-}
+/** בהוצאות יש כמה קטגוריות, ולכן המשתמש בוחר; ברירת מחדל שגויה הייתה מסווגת חשבוניות כשכר. */
+const defaultCategory = (kind: ExpenseKind) => (kind === 'reservation' || kind === 'parent_payment' ? CATEGORIES[kind][0] : '');
 
 interface ExpenseEntry {
   _id: string;
@@ -48,8 +30,10 @@ interface ExpenseEntry {
   category?: string;
   source: 'file' | 'manual' | 'legacy_opening';
   source_file: string | null;
+  upload_batch_id?: string;
   uploaded_by: string;
   uploaded_at: string;
+  settled: boolean;
 }
 
 interface Props {
@@ -57,525 +41,264 @@ interface Props {
   kind: ExpenseKind;
   label: string;
   canEdit: boolean;
+  isManager: boolean;
   locked: boolean;
   onChanged?: () => void;
 }
 
-const NONE = '__none__';
+type Draft = Partial<Record<FieldName | 'category', string>>;
 
-export default function ExpenseUpload({ projectId, kind, label, canEdit, locked, onChanged }: Props) {
+const PAGE = 100;
+const money = (n: number) => n.toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const input = 'border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white';
+const link = 'text-[#0969da] hover:underline';
+const th = 'px-3 py-2 text-right font-medium text-[#636c76]';
+const INPUT_TYPE: Partial<Record<FieldName, string>> = { date: 'date', salary_month: 'month' };
+
+function toDraft(e: ExpenseEntry): Draft {
+  return {
+    amount: String(e.amount), date: e.date?.slice(0, 10) ?? '', description: e.description, invoice_number: e.invoice_number,
+    tax_id: e.tax_id, tz: e.tz, salary_month: e.salary_month, category: e.category ?? '',
+  };
+}
+
+export default function ExpenseUpload({ projectId, kind, label, canEdit, isManager, locked, onChanged }: Props) {
   const [entries, setEntries] = useState<ExpenseEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-
-  const [mappings, setMappings] = useState<MappingDoc[]>([]);
-  const [selectedMappingId, setSelectedMappingId] = useState('');
-
-  const [nature, setNature] = useState<ExpenseNature>('invoice');
-  const [headers, setHeaders] = useState<string[]>([]);
-  const [parsedRows, setParsedRows] = useState<Record<string, unknown>[]>([]);
-  const [fileName, setFileName] = useState('');
-  const [dateCol, setDateCol] = useState('');
-  const [amountCol, setAmountCol] = useState('');
-  const [descCol, setDescCol] = useState('');
-  const [invoiceNumCol, setInvoiceNumCol] = useState('');
-  const [taxIdCol, setTaxIdCol] = useState('');
-  const [tzCol, setTzCol] = useState('');
-  const [salaryMonthCol, setSalaryMonthCol] = useState('');
-  const [mappingLabel, setMappingLabel] = useState('');
-  const [strategy, setStrategy] = useState<'skip' | 'replace' | 'replace_all'>('skip');
   const [category, setCategory] = useState(defaultCategory(kind));
-  const [sheets, setSheets] = useState<{ name: string; table: ParsedTable }[]>([]);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteText, setPasteText] = useState('');
-  const [saveTemplate, setSaveTemplate] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [mode, setMode] = useState<'none' | 'import' | 'manual'>('none');
+  const [replacing, setReplacing] = useState<UploadedFile | null>(null);
+  const [nature, setNature] = useState<ExpenseNature>('invoice');
+  const [draft, setDraft] = useState<Draft>({});
+  const [editing, setEditing] = useState<string | null>(null);
+  const [fileFilter, setFileFilter] = useState('');
+  const [limit, setLimit] = useState(PAGE);
 
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualNature, setManualNature] = useState<ExpenseNature>('invoice');
-  const [manualDate, setManualDate] = useState('');
-  const [manualAmount, setManualAmount] = useState('');
-  const [manualDesc, setManualDesc] = useState('');
-  const [manualInvoiceNum, setManualInvoiceNum] = useState('');
-  const [manualTaxId, setManualTaxId] = useState('');
-  const [manualTz, setManualTz] = useState('');
-  const [manualSalaryMonth, setManualSalaryMonth] = useState('');
-
-  const loadEntries = useCallback(async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/expenses?project_id=${projectId}&kind=${kind}`);
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? 'שגיאה בטעינת הרשימה');
       setEntries(data.entries ?? []);
-    } catch {
-      /* noop */
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'שגיאה');
     } finally {
       setLoading(false);
     }
   }, [projectId, kind]);
 
-  const loadMappings = useCallback(async () => {
-    const res = await fetch(`/api/expenses/mappings?kind=${kind}`);
-    const data = await res.json();
-    setMappings(data.mappings ?? []);
-  }, [kind]);
-
   useEffect(() => {
-    loadEntries();
-    loadMappings();
+    load();
     setCategory(defaultCategory(kind));
-    setParsedRows([]); setHeaders([]); setFileName(''); setSheets([]);
-  }, [kind, loadEntries, loadMappings]);
+    setMode('none'); setReplacing(null); setEditing(null); setFileFilter(''); setLimit(PAGE); setError(''); setSuccess('');
+  }, [kind, load]);
 
-  function applyMapping(m: MappingDoc) {
-    setSelectedMappingId(m._id);
-    setNature(m.nature);
-    if (m.category) setCategory(m.category);
-    setDateCol(m.date_column || '');
-    setAmountCol(m.amount_column || '');
-    setDescCol(m.description_column || '');
-    setInvoiceNumCol(m.invoice_number_column || '');
-    setTaxIdCol(m.tax_id_column || '');
-    setTzCol(m.tz_column || '');
-    setSalaryMonthCol(m.salary_month_column || '');
-  }
-
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setFileName(file.name);
+  function finish(message: string) {
+    setMode('none'); setReplacing(null); setEditing(null); setDraft({}); setFileFilter('');
     setError('');
-    setSuccess('');
-
-    e.target.value = ''; // מאפשר לבחור שוב את אותו קובץ
-    try {
-      const XLSX = await import('xlsx');
-      const wb = file.name.toLowerCase().endsWith('.csv')
-        ? XLSX.read(await file.text(), { type: 'string', raw: true })
-        : XLSX.read(await file.arrayBuffer(), { type: 'array' });
-      const tables = wb.SheetNames
-        .map((name) => ({ name, table: toTable(XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: '' })) }))
-        .filter((t) => t.table.rows.length > 0);
-      if (tables.length === 0) throw new Error('לא נמצאו שורות בקובץ');
-      setSheets(tables);
-      showTable(tables[0].table);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בקריאת הקובץ');
-    }
+    setSuccess(message);
+    load();
+    onChanged?.();
   }
 
-  /** טוען טבלה למסך; עמודה שנבחרה קודם ואינה קיימת בטבלה החדשה מתאפסת. */
-  function showTable(table: ParsedTable) {
-    setParsedRows(table.rows);
-    setHeaders(table.headers);
-    const keep = (v: string) => (table.headers.includes(v) ? v : '');
-    setDateCol(keep); setAmountCol(keep); setDescCol(keep); setInvoiceNumCol(keep);
-    setTaxIdCol(keep); setTzCol(keep); setSalaryMonthCol(keep);
-  }
-
-  function handlePaste() {
-    const table = parsePasted(pasteText);
-    if (table.rows.length === 0) { setError('לא נמצאו שורות. יש להעתיק מהגיליון כולל שורת הכותרת.'); return; }
+  async function call(url: string, method: string, body?: unknown) {
     setError(''); setSuccess('');
-    setSheets([]);
-    setFileName('הדבקה מגיליון');
-    showTable(table);
-    setPasteText(''); setPasteOpen(false);
-  }
-
-  async function handleUpload() {
-    if (!amountCol) {
-      setError('יש לבחור עמודת סכום');
-      return;
-    }
-    if (nature === 'salary' && (!tzCol || !salaryMonthCol)) {
-      setError('במיפוי שכר יש לבחור עמודת ת.ז ועמודת חודש שכר');
-      return;
-    }
-    if (nature === 'invoice' && (!invoiceNumCol || !taxIdCol || !dateCol)) {
-      setError('במיפוי חשבונית יש לבחור עמודת מספר חשבונית, עמודת ח.פ/ת.ז ועמודת תאריך');
-      return;
-    }
-    if (nature === 'other' && !descCol) {
-      setError('במיפוי כללי יש לבחור עמודת פרוט');
-      return;
-    }
-    if (!category.trim()) { setError('יש לבחור קטגוריה (שכר, רכש, חוגים...)'); return; }
-    if (strategy === 'replace_all') {
-      if (!confirm(`כל השורות הקיימות בקטגוריה "${category}" יימחקו ויוחלפו ב-${parsedRows.length} השורות החדשות. להמשיך?`)) return;
-    }
-    setUploading(true);
-    setError('');
-    setSuccess('');
     try {
-      if (saveTemplate && mappingLabel) {
-        await fetch('/api/expenses/mappings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            _id: selectedMappingId || undefined,
-            kind,
-            label: mappingLabel,
-            nature,
-            category,
-            date_column: dateCol,
-            amount_column: amountCol,
-            description_column: descCol,
-            invoice_number_column: invoiceNumCol,
-            tax_id_column: taxIdCol,
-            tz_column: tzCol,
-            salary_month_column: salaryMonthCol,
-          }),
-        });
-        loadMappings();
-      }
-
-      const rows = parsedRows.map((row) => ({
-        nature,
-        date: nature !== 'salary' && dateCol ? parseDate(row[dateCol]) : null,
-        amount: parseAmount(row[amountCol]),
-        description: descCol ? String(row[descCol] ?? '').trim() : '',
-        invoice_number: nature === 'invoice' ? String(row[invoiceNumCol] ?? '').trim() : undefined,
-        tax_id: nature === 'invoice' ? String(row[taxIdCol] ?? '').trim() : undefined,
-        tz: nature === 'salary' ? String(row[tzCol] ?? '').trim() : undefined,
-        salary_month: nature === 'salary' ? parseMonth(row[salaryMonthCol]) : undefined,
-        raw: row,
-      }));
-
-      const res = await fetch('/api/expenses', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, kind, source: 'file', strategy, category, mapping_id: selectedMappingId || undefined, mapping_label: mappingLabel || undefined, source_file: fileName, rows }),
-      });
+      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה בטעינה');
-
-      const imported = data.summary.filter((s: { status: string }) => s.status === 'imported').length;
-      const skipped = data.summary.filter((s: { status: string }) => s.status === 'skipped').length;
-      const replaced = data.summary.filter((s: { status: string }) => s.status === 'replaced').length;
-      const invalid = data.summary.filter((s: { status: string }) => s.status === 'invalid').length;
-      const sum = Number(data.loadedTotal ?? 0).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      setSuccess(`סה"כ נטען ${sum} ₪. שורות: ${imported} שורות חדשות, ${replaced} הוחלפו, ${skipped} דולגו (כבר נטענו)${data.removed ? `, ${data.removed} שורות ישנות הוסרו` : ''}`);
-      if (invalid) {
-        const reasons = [...new Set(data.summary.filter((s: { error?: string }) => s.error).map((s: { error: string }) => s.error))];
-        setError(`${invalid} שורות לא נטענו: ${reasons.join('; ')}. שורות סיכום בתחתית הקובץ אמורות להופיע כאן.`);
-      }
-      setParsedRows([]);
-      setHeaders([]);
-      setFileName('');
-      setSheets([]);
-      loadEntries();
-      onChanged?.();
+      if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה');
+      return data;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'שגיאה');
-    } finally {
-      setUploading(false);
+      return null;
     }
   }
 
-  async function handleManualAdd(e: React.FormEvent) {
+  const values = () => ({ ...draft, amount: parseAmount(draft.amount), date: draft.date || null });
+
+  async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (!manualAmount) return;
     if (!category.trim()) { setError('יש לבחור קטגוריה (שכר, רכש, חוגים...)'); return; }
-    if (manualNature === 'salary' && (!manualTz || !manualSalaryMonth)) {
-      setError('יש להזין ת.ז וחודש שכר'); return;
-    }
-    if (manualNature === 'invoice' && (!manualInvoiceNum || !manualTaxId)) {
-      setError('יש להזין מספר חשבונית וח.פ/ת.ז'); return;
-    }
-    if (manualNature === 'other' && !manualDesc.trim()) {
-      setError('יש להזין פרוט'); return;
-    }
-    setError('');
-    try {
-      const res = await fetch('/api/expenses', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: projectId,
-          kind,
-          source: 'manual',
-          category,
-          rows: [{
-            nature: manualNature,
-            date: manualNature !== 'salary' ? (manualDate || null) : null,
-            amount: parseAmount(manualAmount),
-            description: manualDesc.trim(),
-            invoice_number: manualNature === 'invoice' ? manualInvoiceNum : undefined,
-            tax_id: manualNature === 'invoice' ? manualTaxId : undefined,
-            tz: manualNature === 'salary' ? manualTz : undefined,
-            salary_month: manualNature === 'salary' ? manualSalaryMonth : undefined,
-            raw: {},
-          }],
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה בשמירה');
-      const result = data.summary[0] as { status: string; error?: string };
-      if (result.status === 'invalid') throw new Error(result.error ?? 'שורה לא תקינה');
-      if (result.status === 'skipped') throw new Error('השורה כבר קיימת ולא נוספה שוב');
-      setManualDate(''); setManualAmount(''); setManualDesc(''); setManualInvoiceNum(''); setManualTaxId(''); setManualTz(''); setManualSalaryMonth(''); setManualOpen(false);
-      loadEntries();
-      onChanged?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'שגיאה');
-    }
+    const data = await call('/api/expenses', 'POST', { project_id: projectId, kind, source: 'manual', category, rows: [{ ...values(), nature }] });
+    if (!data) return;
+    const row = data.summary[0];
+    if (row.status === 'invalid') setError(row.error);
+    else if (row.status === 'skipped') setError('המסמך כבר קיים ולא נוסף שוב. לתיקון, ערוך את השורה הקיימת.');
+    else finish('השורה נוספה.');
   }
 
-  async function handleDeleteEntry(id: string) {
-    if (!confirm('למחוק שורה זו?')) return;
-    try {
-      const res = await fetch(`/api/expenses?id=${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error ?? 'שגיאה במחיקה');
-      loadEntries();
-      onChanged?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'שגיאה');
-    }
+  async function handleSaveEdit() {
+    if (await call('/api/expenses', 'PATCH', { id: editing, ...values() })) finish('השורה עודכנה.');
   }
 
+  async function handleDelete(entry: ExpenseEntry) {
+    if (!confirm(`למחוק את השורה בסך ${money(entry.amount)} ₪?`)) return;
+    if (await call(`/api/expenses?id=${entry._id}`, 'DELETE')) finish('השורה נמחקה.');
+  }
+
+  async function handleDeleteFile(file: { batchId: string; name: string; rows: number; total: number }) {
+    if (!confirm(`למחוק את "${file.name}" עם ${file.rows} שורות בסך ${money(file.total)} ₪?`)) return;
+    if (await call(`/api/expenses?project_id=${projectId}&batch=${file.batchId}`, 'DELETE')) finish('הקובץ נמחק.');
+  }
+
+  const files = [...entries.reduce((map, e) => {
+    if (e.source !== 'file' || !e.upload_batch_id) return map;
+    const f = map.get(e.upload_batch_id) ?? { batchId: e.upload_batch_id, name: e.source_file ?? 'קובץ', category: e.category ?? '', by: e.uploaded_by, at: e.uploaded_at, rows: 0, total: 0, settled: false };
+    f.rows++; f.total += Number(e.amount) || 0; f.settled ||= e.settled;
+    return map.set(e.upload_batch_id, f);
+  }, new Map<string, UploadedFile & { by: string; at: string; rows: number; total: number; settled: boolean }>()).values()];
+
+  const editable = canEdit && !locked;
+  const canTouch = (settled: boolean) => editable && (isManager || !settled);
   const total = entries.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const shown = fileFilter ? entries.filter((e) => e.upload_batch_id === fileFilter) : entries;
+
+  const fieldInputs = (n: ExpenseNature) => FIELDS[n].map((f) => (
+    <label key={f.name} className="text-xs text-[#636c76]">
+      {f.label}{f.required ? ' *' : ''}
+      <input
+        type={INPUT_TYPE[f.name] ?? 'text'}
+        inputMode={f.name === 'amount' ? 'decimal' : undefined}
+        value={draft[f.name] ?? ''}
+        onChange={(e) => setDraft((d) => ({ ...d, [f.name]: e.target.value }))}
+        className={`${input} block w-full text-[#1f2328]`}
+      />
+    </label>
+  ));
 
   return (
     <div className="bg-white border border-[#d1d9e0] rounded-xl p-5">
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-sm font-semibold text-[#1f2328]">{label}</h3>
-        <span className="text-sm font-mono text-[#1f2328]">
-          סה&quot;כ: {total.toLocaleString('he-IL', { minimumFractionDigits: 2 })} ₪
-        </span>
+        <span className="text-sm font-mono text-[#1f2328]">סה&quot;כ: {money(total)} ₪</span>
       </div>
 
-      {error && <div className="mb-3 p-2 bg-[#fff0f0] border border-[#ffb3b3] rounded-lg text-xs text-[#cf222e]">{error}</div>}
-      {success && <div className="mb-3 p-2 bg-[#f0fff4] border border-[#96d6a0] rounded-lg text-xs text-[#1a7f37]">{success}</div>}
+      {error && <div role="alert" className="mb-3 p-2 bg-[#fff0f0] border border-[#ffb3b3] rounded-lg text-xs text-[#cf222e]">{error}</div>}
+      {success && <div role="status" className="mb-3 p-2 bg-[#f0fff4] border border-[#96d6a0] rounded-lg text-xs text-[#1a7f37]">{success}</div>}
+      {locked && <p className="text-xs text-[#9a6700] mb-3">הפרויקט נעול — לא ניתן לשנות נתונים.</p>}
 
-      {canEdit && !locked && (
-        <div className="mb-4 space-y-3 border border-[#d1d9e0] rounded-lg p-3 bg-[#f6f8fa]">
-          <div>
-            <label className="block text-xs text-[#636c76] mb-1">מהות הקובץ</label>
-            <div className="flex gap-2">
-              {(Object.keys(NATURE_LABELS) as ExpenseNature[]).map((n) => (
-                <button
-                  key={n}
-                  onClick={() => { setNature(n); setSelectedMappingId(''); }}
-                  className={`px-3 py-1 text-xs rounded-lg border ${nature === n ? 'bg-[#0969da] text-white border-[#0969da]' : 'bg-white text-[#636c76] border-[#d1d9e0]'}`}
-                >
-                  {NATURE_LABELS[n]}
-                </button>
-              ))}
-              <label className="flex items-center gap-1 text-xs text-[#636c76] mr-auto">
-                קטגוריה *:
-                <input placeholder="בחר או הקלד" list={`cat-${kind}`} value={category} onChange={(e) => setCategory(e.target.value)} className="w-32 border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white" />
-                <datalist id={`cat-${kind}`}>{CATEGORIES[kind].map((c) => <option key={c} value={c} />)}</datalist>
-              </label>
-            </div>
-            <p className="text-xs text-[#9a6700] mt-1">
-              {NATURE_HINTS[nature]}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <label className="px-3 py-1.5 bg-white border border-[#d1d9e0] text-[#1f2328] text-xs font-medium rounded-lg cursor-pointer hover:bg-[#f0f3f6]">
-              📄 בחר קובץ Excel/CSV
-              <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileChange} className="hidden" />
+      {editable && (
+        <div className="flex items-center gap-2 flex-wrap mb-3">
+          <button onClick={() => { setReplacing(null); setSuccess(''); setMode(mode === 'import' ? 'none' : 'import'); }} className="px-3 py-1.5 bg-[#0969da] text-white text-xs font-medium rounded-lg hover:bg-[#0860ca]">+ הוסף קובץ</button>
+          <button onClick={() => { setDraft({}); setEditing(null); setSuccess(''); setMode(mode === 'manual' ? 'none' : 'manual'); }} className="px-3 py-1.5 border border-[#d1d9e0] text-xs font-medium rounded-lg hover:bg-[#f0f3f6]">+ הוסף שורה</button>
+          {mode !== 'none' && (
+            <label className="flex items-center gap-1 text-xs text-[#636c76] mr-auto">
+              קטגוריה *:
+              <input list={`cat-${kind}`} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="בחר או הקלד" className={`${input} w-32`} />
+              <datalist id={`cat-${kind}`}>{CATEGORIES[kind].map((c) => <option key={c} value={c} />)}</datalist>
             </label>
-            <button onClick={() => setPasteOpen((v) => !v)} className="px-3 py-1.5 bg-white border border-[#d1d9e0] text-[#1f2328] text-xs font-medium rounded-lg hover:bg-[#f0f3f6]">
-              📋 הדבק מגיליון
-            </button>
-            {sheets.length > 1 && (
-              <select onChange={(e) => showTable(sheets[Number(e.target.value)].table)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white" aria-label="לשונית בקובץ">
-                {sheets.map((t, i) => <option key={t.name} value={i}>{t.name} ({t.table.rows.length})</option>)}
-              </select>
-            )}
-            {fileName && <span className="text-xs text-[#636c76]">{fileName} ({parsedRows.length} שורות)</span>}
-            <button onClick={() => setManualOpen((v) => !v)} className="text-xs text-[#0969da] hover:underline mr-auto">
-              + הזנה ידנית (שורה בודדת)
-            </button>
-          </div>
-
-          {pasteOpen && (
-            <div className="space-y-2 pt-2 border-t border-[#d1d9e0]">
-              <textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} rows={5} placeholder="העתק מהגיליון את הטבלה כולל שורת הכותרת, והדבק כאן" className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs font-mono" />
-              <button onClick={handlePaste} className="px-3 py-1.5 bg-[#0969da] text-white text-xs font-medium rounded-lg hover:bg-[#0860ca]">קרא את הטבלה</button>
-            </div>
-          )}
-
-          {manualOpen && (
-            <form onSubmit={handleManualAdd} className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#d1d9e0]">
-              <div className="col-span-2 sm:col-span-4 flex gap-2">
-                {(Object.keys(NATURE_LABELS) as ExpenseNature[]).map((n) => (
-                  <button key={n} type="button" onClick={() => setManualNature(n)} className={`px-3 py-1 text-xs rounded-lg border ${manualNature === n ? 'bg-[#0969da] text-white border-[#0969da]' : 'bg-white text-[#636c76] border-[#d1d9e0]'}`}>{NATURE_LABELS[n]}</button>
-                ))}
-              </div>
-              {manualNature === 'invoice' ? (
-                <>
-                  <input type="date" value={manualDate} onChange={(e) => setManualDate(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="תאריך" />
-                  <input required value={manualInvoiceNum} onChange={(e) => setManualInvoiceNum(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="מספר חשבונית *" />
-                  <input required value={manualTaxId} onChange={(e) => setManualTaxId(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="ח.פ *" />
-                </>
-              ) : manualNature === 'other' ? (
-                <input type="date" value={manualDate} onChange={(e) => setManualDate(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" aria-label="תאריך" />
-              ) : (
-                <>
-                  <input required value={manualTz} onChange={(e) => setManualTz(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="ת.ז *" />
-                  <input required value={manualSalaryMonth} onChange={(e) => setManualSalaryMonth(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="חודש שכר * (למשל 2026-03)" />
-                </>
-              )}
-              <input required inputMode="decimal" value={manualAmount} onChange={(e) => setManualAmount(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="סכום *" />
-              <input value={manualDesc} onChange={(e) => setManualDesc(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" placeholder="פרוט" />
-              <button type="submit" className="col-span-2 sm:col-span-4 px-3 py-1.5 bg-[#1f883d] text-white text-xs font-medium rounded-lg hover:bg-[#1a7f37]">הוסף שורה</button>
-            </form>
-          )}
-
-          {headers.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-[#d1d9e0]">
-              {mappings.filter((m) => m.nature === nature).length > 0 && (
-                <div>
-                  <label className="block text-xs text-[#636c76] mb-1">תבנית מיפוי שמורה</label>
-                  <select
-                    value={selectedMappingId}
-                    onChange={(e) => {
-                      const m = mappings.find((x) => x._id === e.target.value);
-                      if (m) applyMapping(m);
-                      else setSelectedMappingId('');
-                    }}
-                    className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white"
-                  >
-                    <option value="">— בחר תבנית (או הגדר חדש למטה) —</option>
-                    {mappings.filter((m) => m.nature === nature).map((m) => <option key={m._id} value={m._id}>{m.label}</option>)}
-                  </select>
-                </div>
-              )}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div>
-                  <label className="block text-xs text-[#636c76] mb-1">עמודת סכום *</label>
-                  <select value={amountCol} onChange={(e) => setAmountCol(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                    <option value="">— בחר —</option>
-                    {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-[#636c76] mb-1">עמודת פרוט</label>
-                  <select value={descCol} onChange={(e) => setDescCol(e.target.value === NONE ? '' : e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                    <option value={NONE}>— ללא —</option>
-                    {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                  </select>
-                </div>
-                {nature === 'invoice' ? (
-                  <>
-                    <div>
-                      <label className="block text-xs text-[#636c76] mb-1">עמודת תאריך *</label>
-                      <select value={dateCol} onChange={(e) => setDateCol(e.target.value === NONE ? '' : e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                        <option value="">— בחר —</option>
-                        {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-[#636c76] mb-1">עמודת מספר חשבונית/הזמנה *</label>
-                      <select value={invoiceNumCol} onChange={(e) => setInvoiceNumCol(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                        <option value="">— בחר —</option>
-                        {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-[#636c76] mb-1">עמודת מספר ספק/ח.פ *</label>
-                      <select value={taxIdCol} onChange={(e) => setTaxIdCol(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                        <option value="">— בחר —</option>
-                        {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                  </>
-                ) : nature === 'other' ? (
-                  <div>
-                    <label className="block text-xs text-[#636c76] mb-1">עמודת תאריך</label>
-                    <select value={dateCol} onChange={(e) => setDateCol(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                      <option value="">— ללא —</option>
-                      {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                    </select>
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <label className="block text-xs text-[#636c76] mb-1">עמודת ת.ז *</label>
-                      <select value={tzCol} onChange={(e) => setTzCol(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                        <option value="">— בחר —</option>
-                        {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-[#636c76] mb-1">עמודת חודש שכר *</label>
-                      <select value={salaryMonthCol} onChange={(e) => setSalaryMonthCol(e.target.value)} className="w-full border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                        <option value="">— בחר —</option>
-                        {headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                  </>
-                )}
-              </div>
-              <div className="flex items-center gap-3 flex-wrap">
-                <label className="flex items-center gap-1 text-xs text-[#636c76]">
-                  <input type="checkbox" checked={saveTemplate} onChange={(e) => setSaveTemplate(e.target.checked)} />
-                  שמור כתבנית לשימוש חוזר:
-                </label>
-                {saveTemplate && (
-                  <input value={mappingLabel} onChange={(e) => setMappingLabel(e.target.value)} placeholder="שם התבנית" className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" />
-                )}
-                <div className="flex items-center gap-2 mr-auto">
-                  <label className="text-xs text-[#636c76]">מה שכבר נטען:</label>
-                  <select value={strategy} onChange={(e) => setStrategy(e.target.value as 'skip' | 'replace' | 'replace_all')} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs bg-white">
-                    <option value="skip">דלג על מה שכבר נטען</option>
-                    <option value="replace">החלף מסמכים קיימים</option>
-                    <option value="replace_all">החלף את כל הקטגוריה</option>
-                  </select>
-                </div>
-                <button onClick={handleUpload} disabled={uploading} className="px-4 py-1.5 bg-[#1f883d] text-white text-xs font-medium rounded-lg hover:bg-[#1a7f37] disabled:opacity-60">
-                  {uploading ? 'מעלה...' : `טען ${parsedRows.length} שורות`}
-                </button>
-              </div>
-            </div>
           )}
         </div>
       )}
 
-      {locked && <p className="text-xs text-[#9a6700] mb-3">הפרויקט נעול — לא ניתן לטעון נתונים חדשים.</p>}
+      {editable && mode === 'import' && (
+        <ExpenseImport
+          key={replacing?.batchId ?? 'new'}
+          projectId={projectId} kind={kind} category={category} onCategory={setCategory} replacing={replacing}
+          onDone={finish} onCancel={() => { setMode('none'); setReplacing(null); }}
+        />
+      )}
 
-      <div className="border border-[#d1d9e0] rounded-lg overflow-hidden max-h-64 overflow-y-auto">
+      {editable && mode === 'manual' && (
+        <form onSubmit={handleAdd} className="mb-4 space-y-2 border border-[#d1d9e0] rounded-lg p-3 bg-[#f6f8fa]">
+          <div className="flex gap-2">
+            {(Object.keys(NATURE_LABELS) as ExpenseNature[]).map((n) => (
+              <button key={n} type="button" aria-pressed={nature === n} onClick={() => setNature(n)} className={`px-3 py-1 text-xs rounded-lg border ${nature === n ? 'bg-[#0969da] text-white border-[#0969da]' : 'bg-white text-[#636c76] border-[#d1d9e0]'}`}>{NATURE_LABELS[n]}</button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">{fieldInputs(nature)}</div>
+          <button type="submit" className="px-3 py-1.5 bg-[#1f883d] text-white text-xs font-medium rounded-lg hover:bg-[#1a7f37]">שמור שורה</button>
+        </form>
+      )}
+
+      {files.length > 0 && (
+        <div className="mb-4 border border-[#d1d9e0] rounded-lg overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-[#f6f8fa]"><tr><th className={th}>קבצים שנטענו</th><th className={th}>קטגוריה</th><th className={th}>שורות</th><th className={th}>סכום</th><th className={th}>נטען</th><th className={th}></th></tr></thead>
+            <tbody>
+              {files.map((f) => (
+                <tr key={f.batchId} className="border-t border-[#f0f3f6]">
+                  <td className="px-3 py-1.5">{f.name}</td>
+                  <td className="px-3 py-1.5 text-[#636c76]">{f.category}</td>
+                  <td className="px-3 py-1.5">{f.rows}</td>
+                  <td className="px-3 py-1.5 font-mono">{money(f.total)}</td>
+                  <td className="px-3 py-1.5 text-[#636c76]">{new Date(f.at).toLocaleDateString('he-IL')} · {f.by}</td>
+                  <td className="px-3 py-1.5 whitespace-nowrap space-x-2 space-x-reverse">
+                    <button className={link} onClick={() => { setFileFilter(fileFilter === f.batchId ? '' : f.batchId); setLimit(PAGE); }}>{fileFilter === f.batchId ? 'הצג הכל' : 'הצג שורות'}</button>
+                    {canTouch(f.settled) ? (
+                      <>
+                        <button className={link} onClick={() => { setReplacing(f); setSuccess(''); setCategory(f.category); setMode('import'); }}>החלף</button>
+                        <button className="text-[#cf222e] hover:underline" onClick={() => handleDeleteFile(f)}>מחק</button>
+                      </>
+                    ) : f.settled && <span className="text-[#636c76]">נכלל בהודעת חיוב</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="border border-[#d1d9e0] rounded-lg overflow-auto max-h-[28rem]">
         {loading ? (
           <div className="p-4 text-center text-xs text-[#636c76]">טוען...</div>
-        ) : entries.length === 0 ? (
+        ) : shown.length === 0 ? (
           <div className="p-4 text-center text-xs text-[#636c76]">אין רשומות עדיין</div>
         ) : (
           <table className="w-full text-xs">
             <thead className="sticky top-0 bg-[#f6f8fa]">
               <tr className="border-b border-[#d1d9e0]">
-                <th className="px-3 py-2 text-right font-medium text-[#636c76]">קטגוריה</th>
-                <th className="px-3 py-2 text-right font-medium text-[#636c76]">תאריך / חודש</th>
-                <th className="px-3 py-2 text-right font-medium text-[#636c76]">סכום</th>
-                <th className="px-3 py-2 text-right font-medium text-[#636c76]">פרוט</th>
-                <th className="px-3 py-2 text-right font-medium text-[#636c76]">מזהה</th>
-                <th className="px-3 py-2 text-right font-medium text-[#636c76]">מקור</th>
-                {canEdit && !locked && <th className="px-3 py-2"></th>}
+                <th className={th}>קטגוריה</th><th className={th}>תאריך / חודש</th><th className={th}>סכום</th><th className={th}>פרוט</th><th className={th}>מזהה</th><th className={th}>מקור</th><th className={th}></th>
               </tr>
             </thead>
             <tbody>
-              {entries.map((e) => (
-                <tr key={e._id} className="border-b border-[#f0f3f6] hover:bg-[#f6f8fa]">
-                  <td className="px-3 py-1.5 text-[#636c76]">{e.source === 'legacy_opening' ? 'יתרת פתיחה' : (e.category || (e.nature === 'other' ? 'כללי' : e.nature === 'salary' ? 'שכר' : 'חשבונית'))}</td>
-                  <td className="px-3 py-1.5 text-[#636c76]">{e.nature === 'salary' ? e.salary_month : (e.date ? new Date(e.date).toLocaleDateString('he-IL') : '')}</td>
-                  <td className="px-3 py-1.5 font-mono text-[#1f2328]">{Number(e.amount).toLocaleString('he-IL')}</td>
-                  <td className="px-3 py-1.5 text-[#1f2328]">{e.description}</td>
-                  <td className="px-3 py-1.5 text-[#636c76]">{e.source === 'legacy_opening' || e.nature === 'other' ? '—' : e.nature === 'salary' ? `ת.ז ${e.tz}` : `חשבונית ${e.invoice_number} · ח.פ ${e.tax_id}`}</td>
-                  <td className="px-3 py-1.5 text-[#636c76]">{e.source === 'manual' ? 'ידני' : e.source === 'legacy_opening' ? 'גיליון ההתחשבנות' : e.source_file ?? 'קובץ'}</td>
-                  {canEdit && !locked && (
-                    <td className="px-3 py-1.5">
-                      <button onClick={() => handleDeleteEntry(e._id)} className="text-[#cf222e] hover:underline">מחק</button>
+              {shown.slice(0, limit).map((e) => (
+                <Fragment key={e._id}>
+                  <tr className="border-b border-[#f0f3f6] hover:bg-[#f6f8fa]">
+                    <td className="px-3 py-1.5 text-[#636c76]">{e.source === 'legacy_opening' ? 'יתרת פתיחה' : e.category || NATURE_LABELS[e.nature]}</td>
+                    <td className="px-3 py-1.5 text-[#636c76]">{e.nature === 'salary' ? e.salary_month : e.date ? new Date(e.date).toLocaleDateString('he-IL') : ''}</td>
+                    <td className="px-3 py-1.5 font-mono text-[#1f2328]">{money(Number(e.amount) || 0)}</td>
+                    <td className="px-3 py-1.5 text-[#1f2328]">{e.description}</td>
+                    <td className="px-3 py-1.5 text-[#636c76]">
+                      {e.source === 'legacy_opening' || e.nature === 'other' ? '—' : e.nature === 'salary' ? `ת.ז ${e.tz}` : `${e.invoice_number}${e.tax_id ? ` · ספק ${e.tax_id}` : ''}`}
                     </td>
+                    <td className="px-3 py-1.5 text-[#636c76]">{e.source === 'manual' ? 'ידני' : e.source === 'legacy_opening' ? 'גיליון ההתחשבנות' : e.source_file ?? 'קובץ'}</td>
+                    <td className="px-3 py-1.5 whitespace-nowrap space-x-2 space-x-reverse">
+                      {canTouch(e.settled) ? (
+                        <>
+                          <button className={link} onClick={() => { setMode('none'); setDraft(toDraft(e)); setEditing(editing === e._id ? null : e._id); }}>ערוך</button>
+                          <button className="text-[#cf222e] hover:underline" onClick={() => handleDelete(e)}>מחק</button>
+                        </>
+                      ) : e.settled && <span className="text-[#636c76]">בהודעת חיוב</span>}
+                    </td>
+                  </tr>
+                  {editing === e._id && (
+                    <tr className="bg-[#fff8c5]">
+                      <td colSpan={7} className="px-3 py-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
+                          {fieldInputs(e.nature)}
+                          <label className="text-xs text-[#636c76]">קטגוריה
+                            <input list={`cat-${kind}-edit`} value={draft.category ?? ''} onChange={(ev) => setDraft((d) => ({ ...d, category: ev.target.value }))} className={`${input} block w-full text-[#1f2328]`} />
+                            <datalist id={`cat-${kind}-edit`}>{CATEGORIES[kind].map((c) => <option key={c} value={c} />)}</datalist>
+                          </label>
+                          <div className="flex gap-2">
+                            <button onClick={handleSaveEdit} className="text-xs text-[#1a7f37] hover:underline">שמור</button>
+                            <button onClick={() => setEditing(null)} className="text-xs text-[#636c76] hover:underline">ביטול</button>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                </tr>
+                </Fragment>
               ))}
             </tbody>
           </table>
+        )}
+        {shown.length > limit && (
+          <button onClick={() => setLimit((l) => l + PAGE)} className="w-full py-2 text-xs text-[#0969da] hover:bg-[#f6f8fa]">הצג עוד ({shown.length - limit} נוספות)</button>
         )}
       </div>
     </div>

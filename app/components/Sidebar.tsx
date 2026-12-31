@@ -1,5 +1,6 @@
 'use client';
 
+import { operatorMayOpen } from '@/lib/operator-access';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -71,13 +72,17 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
       : session?.user?.name ?? session?.user?.email ?? '';
 
   useEffect(() => {
+    if (!settlementRole || settlementRole === 'operator') return; // הנתון חסום לספקים
     fetch('/api/dashboard/stats')
       .then((r) => r.json())
       .then((data) => setDbStatus({ connected: data.connected ?? false }))
       .catch(() => setDbStatus({ connected: false }));
-  }, []);
+  }, [settlementRole]);
+
+  const isOperator = settlementRole === 'operator';
 
   const canSee = (item: NavItem) => {
+    if (isOperator) return operatorMayOpen(item.href);
     if (item.adminOnly && !isAdmin) return false;
     if (item.settlementOnly && !hasSettlementAccess) return false;
     if (item.managerOnly && !isSettlementManager) return false;
@@ -177,7 +182,7 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
         {/* Footer: user info + DB status + logout */}
         <div className="p-4 border-t border-[#d1d9e0] space-y-3">
           {/* DB Status */}
-          <div className="flex items-center gap-2 text-xs">
+          {!isOperator && <div className="flex items-center gap-2 text-xs">
             <span
               className={`w-2 h-2 rounded-full flex-shrink-0 ${
                 dbStatus === null
@@ -194,7 +199,7 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
                 ? 'MongoDB מחובר'
                 : 'MongoDB מנותק'}
             </span>
-          </div>
+          </div>}
 
           {/* User info */}
           {session?.user && (

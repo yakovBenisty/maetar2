@@ -1,179 +1,194 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ObjectId } from 'mongodb';
+import { ObjectId, type Document } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
-import { getSettlementRole, canManageSettlement } from '@/lib/settlement-auth';
+import { getSettlementRole } from '@/lib/settlement-auth';
+import {
+  OPERATOR_KINDS, auditExpenses, checkRemovable, checkWritable, getProjectAccess, isSettled, type AccessError,
+} from '@/lib/expense-access';
 import type { ExpenseKind } from './mappings/route';
-import { planUpload, type ExpenseNature } from '@/lib/expense-parse';
+import { buildRowKey, planUpload, sameSupplier, type ExpenseNature, type KeyFields } from '@/lib/expense-parse';
 
-interface IncomingRow {
-  nature: ExpenseNature;
-  date: string | null;
-  amount: number | null;
-  description: string;
-  // nature=invoice
-  invoice_number?: string;
-  tax_id?: string;
-  // nature=salary
-  tz?: string;
-  salary_month?: string;
-  raw: Record<string, unknown>;
+interface IncomingRow extends KeyFields {
+  raw?: Record<string, unknown>;
 }
 
-async function assertProjectWritable(
-  db: Awaited<ReturnType<typeof getDb>>,
-  projectId: string,
-  kind: ExpenseKind,
-  role: ReturnType<typeof getSettlementRole>,
-  userEmail?: string | null
-): Promise<{ error: string; status: number } | null> {
-  const project = await db.collection('PROJECTS').findOne({ _id: new ObjectId(projectId) });
-  if (!project) return { error: 'פרויקט לא נמצא', status: 404 };
-  if (project.status === 'locked') return { error: 'הפרויקט נעול — לא ניתן לטעון נתונים חדשים', status: 400 };
+const NATURES: ExpenseNature[] = ['salary', 'invoice', 'other'];
+const fail = (e: AccessError) => NextResponse.json({ ok: false, error: e.error }, { status: e.status });
+const isoDay = (d: unknown) => (d instanceof Date ? d.toISOString().slice(0, 10) : null);
+const str = (v: unknown) => String(v ?? '').trim();
 
-  if (role === 'operator') {
-    if (kind !== 'operator_expense') return { error: 'מפעיל יכול לטעון רק הוצאות מפעיל', status: 403 };
-    if (!userEmail || !(project.operator_emails ?? []).includes(userEmail)) {
-      return { error: 'אין הרשאה לפרויקט זה', status: 403 };
-    }
-  } else if (!canManageSettlement(role)) {
-    return { error: 'Forbidden', status: 403 };
-  }
-
-  return null;
+/** שדות השורה כפי שהם נשמרים, אחרי ניקוי. מקור אחד לטעינה ולעריכה. */
+function normalizeRow(row: KeyFields): KeyFields & { description: string } {
+  const date = str(row.date);
+  return {
+    nature: NATURES.includes(row.nature) ? row.nature : 'other',
+    amount: typeof row.amount === 'number' ? row.amount : null,
+    description: str(row.description),
+    date: /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(new Date(date).getTime()) ? date : null,
+    invoice_number: str(row.invoice_number),
+    tax_id: str(row.tax_id),
+    tz: str(row.tz),
+    salary_month: str(row.salary_month),
+  };
 }
+
+/** המזהה מחושב מהשדות ולא מ-row_key השמור: שורות ישנות נשמרו עם מזהה לפי ספק במקום תאריך. */
+const existingKey = (e: Document) => buildRowKey({ ...(e as unknown as KeyFields), date: isoDay(e.date) }).key;
 
 export async function GET(req: NextRequest) {
   const session = await auth();
-  const role = getSettlementRole(session);
-  if (!role) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
   const projectId = req.nextUrl.searchParams.get('project_id');
   const kind = req.nextUrl.searchParams.get('kind') as ExpenseKind | null;
   if (!projectId) return NextResponse.json({ error: 'חסר project_id' }, { status: 400 });
 
   const db = await getDb();
+  const access = await getProjectAccess(db, projectId, getSettlementRole(session), session?.user?.email);
+  if ('error' in access) return fail(access);
 
-  if (role === 'operator') {
-    const project = await db.collection('PROJECTS').findOne({ _id: new ObjectId(projectId) }, { projection: { operator_emails: 1 } });
-    if (!project || !(project.operator_emails ?? []).includes(session?.user?.email)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-    }
-  }
-
-  const filter: Record<string, unknown> = { project_id: projectId };
+  const filter: Document = { project_id: projectId };
   if (kind) filter.kind = kind;
+  if (access.isOperator) filter.kind = kind ? { $in: OPERATOR_KINDS.filter((k) => k === kind) } : { $in: OPERATOR_KINDS };
 
-  const entries = await db
-    .collection('EXPENSE_ENTRIES')
-    .find(filter)
-    .sort({ uploaded_at: -1 })
-    .toArray();
-
-  return NextResponse.json({ entries: entries.map((e) => ({ ...e, _id: String(e._id) })) });
+  const entries = await db.collection('EXPENSE_ENTRIES').find(filter, { projection: { raw: 0 } }).sort({ uploaded_at: -1, _id: 1 }).toArray();
+  return NextResponse.json({ entries: entries.map((e) => ({ ...e, _id: String(e._id), settled: isSettled(access, e) })) });
 }
 
+/**
+ * טעינת שורות. dry_run מחזיר את אותה תוכנית בדיוק בלי לכתוב — זה מסך הבדיקה שלפני השמירה.
+ * strategy: skip = מדלג על מסמכים קיימים; replace = מחליף אותם; replace_file = מחליף קובץ
+ * שנטען קודם (replace_batch_id); replace_all = מחליף את כל הקטגוריה.
+ */
 export async function POST(req: NextRequest) {
   const session = await auth();
-  const role = getSettlementRole(session);
-  if (!role) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
-  const body = await req.json() as {
+  const body = (await req.json()) as {
     project_id: string;
     kind: ExpenseKind;
     source: 'file' | 'manual';
-    /** replace_all = מחליף את כל מה שנטען בקטגוריה, כמו הדבקה מחדש של לשונית בגיליון */
-    strategy?: 'skip' | 'replace' | 'replace_all';
+    strategy?: 'skip' | 'replace' | 'replace_file' | 'replace_all';
+    replace_batch_id?: string;
     category?: string;
-    mapping_id?: string;
-    mapping_label?: string;
     source_file?: string;
+    dry_run?: boolean;
     rows: IncomingRow[];
   };
-
-  const { project_id, kind, source, strategy, mapping_id, mapping_label, source_file, rows } = body;
-  const category = (body.category ?? '').trim();
-  if (!project_id || !kind || !rows?.length) {
-    return NextResponse.json({ ok: false, error: 'חסרים שדות חובה' }, { status: 400 });
+  const { project_id, kind, strategy = 'skip', replace_batch_id, dry_run } = body;
+  const category = str(body.category);
+  if (!project_id || !kind || !Array.isArray(body.rows) || body.rows.length === 0) {
+    return fail({ error: 'חסרים שדות חובה', status: 400 });
   }
-  if (strategy === 'replace_all' && !category) {
-    return NextResponse.json({ ok: false, error: 'להחלפת כל הקטגוריה יש לבחור קטגוריה' }, { status: 400 });
-  }
+  if (strategy === 'replace_all' && !category) return fail({ error: 'להחלפת כל הקטגוריה יש לבחור קטגוריה', status: 400 });
+  if (strategy === 'replace_file' && !replace_batch_id) return fail({ error: 'לא נבחר קובץ להחלפה', status: 400 });
 
   const db = await getDb();
-  const guardError = await assertProjectWritable(db, project_id, kind, role, session?.user?.email);
-  if (guardError) return NextResponse.json({ ok: false, error: guardError.error }, { status: guardError.status });
+  const access = await getProjectAccess(db, project_id, getSettlementRole(session), session?.user?.email);
+  if ('error' in access) return fail(access);
+  const denied = checkWritable(access, kind);
+  if (denied) return fail(denied);
 
-  const uploadBatchId = `UP_${Date.now()}`;
-  const uploadedAt = new Date();
   const col = db.collection('EXPENSE_ENTRIES');
+  const email = session?.user?.email ?? '';
+  const rows = body.rows.map(normalizeRow);
+  const existing = await col.find({ project_id, kind }, { projection: { raw: 0 } }).toArray();
 
-  const allKeys = planUpload(rows, new Set(), false).filter((x) => x.key).map((x) => x.key);
-  const previous =
-    strategy === 'replace_all'
-      ? []
-      : await col.find({ project_id, kind, row_key: { $in: allKeys } }, { projection: { row_key: 1 } }).toArray();
-  const summary = planUpload(rows, new Set(previous.map((d) => String(d.row_key))), strategy === 'replace');
+  // קבוצה שמוחלפת כולה לא נחשבת "קיימת" בבדיקת הכפילויות
+  const wholeSet = existing.filter((e) =>
+    strategy === 'replace_file' ? e.upload_batch_id === replace_batch_id
+    : strategy === 'replace_all' ? (e.category ?? '') === category && e.source !== 'legacy_opening'
+    : false);
+  if (strategy === 'replace_file' && wholeSet.length === 0) return fail({ error: 'הקובץ להחלפה לא נמצא', status: 404 });
+  const kept = existing.filter((e) => !wholeSet.includes(e)).map((e) => ({ entry: e, key: existingKey(e), tax_id: str(e.tax_id) }));
 
-  const docs = rows.flatMap((row, i) => {
-    const { key, status } = summary[i];
-    if (status !== 'imported' && status !== 'replaced') return [];
-    return [{
-      project_id,
-      kind,
-      category,
-      source,
-      mapping_id: mapping_id ?? null,
-      mapping_label: mapping_label ?? null,
-      source_file: source_file ?? null,
+  const plan = planUpload(rows, kept.filter((k) => k.key), strategy === 'replace');
+  const accepted = rows.map((row, i) => ({ row, i, ...plan[i] })).filter((r) => r.status === 'imported' || r.status === 'replaced');
+  const replacedRows = accepted.filter((r) => r.status === 'replaced');
+  const toRemove = accepted.length === 0 ? [] : [
+    ...wholeSet,
+    ...kept.filter((k) => replacedRows.some((r) => r.key === k.key && sameSupplier(k.tax_id, r.row.tax_id))).map((k) => k.entry),
+  ];
+  const notRemovable = checkRemovable(access, toRemove);
+  if (notRemovable) return fail(notRemovable);
+
+  const loadedTotal = accepted.reduce((sum, r) => sum + r.row.amount!, 0);
+  const result = { ok: true, summary: plan, loadedTotal, removed: toRemove.length, removedTotal: toRemove.reduce((s, e) => s + (Number(e.amount) || 0), 0) };
+  if (dry_run) return NextResponse.json(result);
+
+  const batchId = `UP_${new ObjectId().toHexString()}`;
+  const uploadedAt = new Date();
+  if (accepted.length > 0) {
+    // קודם מוסיפים ורק אז מוחקים את הישן: כישלון באמצע לא מאבד נתונים שכבר נטענו.
+    await col.insertMany(accepted.map(({ row, i, key }) => ({
+      project_id, kind, category,
+      source: body.source === 'manual' ? 'manual' : 'file',
+      source_file: str(body.source_file) || null,
       row_key: key,
-      nature: row.nature,
+      ...row,
       date: row.date ? new Date(row.date) : null,
-      amount: Number(row.amount),
-      description: row.description ?? '',
-      invoice_number: row.invoice_number ?? '',
-      tax_id: row.tax_id ?? '',
-      tz: row.tz ?? '',
-      salary_month: row.salary_month ?? '',
-      raw: row.raw ?? {},
-      uploaded_by: session?.user?.email ?? '',
+      raw: body.rows[i].raw ?? {},
+      uploaded_by: email,
       uploaded_at: uploadedAt,
-      upload_batch_id: uploadBatchId,
-    }];
-  });
-
-  // קודם מוסיפים ורק אז מוחקים את הישן: כישלון באמצע לא מאבד נתונים שכבר נטענו.
-  if (docs.length > 0) await col.insertMany(docs);
-  let removed = 0;
-  if (docs.length > 0 && strategy === 'replace_all') {
-    const res = await col.deleteMany({ project_id, kind, category, source: { $ne: 'legacy_opening' }, upload_batch_id: { $ne: uploadBatchId } });
-    removed = res.deletedCount;
-  } else if (strategy === 'replace' && previous.length > 0) {
-    const res = await col.deleteMany({ _id: { $in: previous.map((d) => d._id) } });
-    removed = res.deletedCount;
-  }
-  const loadedTotal = docs.reduce((sum, d) => sum + d.amount, 0);
-
-  return NextResponse.json({ ok: true, batchId: uploadBatchId, summary, removed, loadedTotal });
-}
-
-export async function DELETE(req: NextRequest) {
-  const session = await auth();
-  const role = getSettlementRole(session);
-  if (!canManageSettlement(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-
-  const id = req.nextUrl.searchParams.get('id');
-  if (!id) return NextResponse.json({ ok: false, error: 'חסר מזהה' }, { status: 400 });
-
-  const db = await getDb();
-  const entry = await db.collection('EXPENSE_ENTRIES').findOne({ _id: new ObjectId(id) }, { projection: { project_id: 1 } });
-  if (entry) {
-    const project = await db.collection('PROJECTS').findOne({ _id: new ObjectId(entry.project_id) }, { projection: { status: 1 } });
-    if (project?.status === 'locked') {
-      return NextResponse.json({ ok: false, error: 'הפרויקט נעול — לא ניתן למחוק' }, { status: 400 });
+      upload_batch_id: batchId,
+    })));
+    if (toRemove.length > 0) {
+      await auditExpenses(db, 'replace', project_id, toRemove, email);
+      await col.deleteMany({ _id: { $in: toRemove.map((e) => e._id) } });
     }
   }
+  return NextResponse.json({ ...result, batchId });
+}
 
-  const result = await db.collection('EXPENSE_ENTRIES').deleteOne({ _id: new ObjectId(id) });
+/** תיקון שורה קיימת. */
+export async function PATCH(req: NextRequest) {
+  const session = await auth();
+  const body = (await req.json()) as { id: string; category?: string } & Partial<KeyFields>;
+  if (!body.id || !ObjectId.isValid(body.id)) return fail({ error: 'חסר מזהה', status: 400 });
+
+  const db = await getDb();
+  const col = db.collection('EXPENSE_ENTRIES');
+  const entry = await col.findOne({ _id: new ObjectId(body.id) });
+  if (!entry) return fail({ error: 'השורה לא נמצאה', status: 404 });
+  const access = await getProjectAccess(db, entry.project_id, getSettlementRole(session), session?.user?.email);
+  if ('error' in access) return fail(access);
+  const denied = checkWritable(access, entry.kind) ?? checkRemovable(access, [entry]);
+  if (denied) return fail(denied);
+
+  const { id: _id, category, ...changes } = body;
+  const row = normalizeRow({ ...(entry as unknown as KeyFields), date: isoDay(entry.date), ...changes, nature: entry.nature });
+  // יתרת פתיחה היא סכום מרוכז בלי מזהה מסמך
+  const { key, error } = entry.source === 'legacy_opening' && row.amount !== null ? { key: entry.row_key, error: undefined } : buildRowKey(row);
+  if (error) return fail({ error, status: 400 });
+
+  const after = {
+    ...row,
+    date: row.date ? new Date(row.date) : null,
+    row_key: key,
+    ...(category !== undefined ? { category: str(category) } : {}),
+  };
+  await auditExpenses(db, 'edit_row', entry.project_id, [entry], session?.user?.email ?? '', after);
+  await col.updateOne({ _id: entry._id }, { $set: { ...after, edited_by: session?.user?.email ?? '', edited_at: new Date() } });
+  return NextResponse.json({ ok: true });
+}
+
+/** מחיקת שורה (id) או קובץ שלם (project_id + batch). */
+export async function DELETE(req: NextRequest) {
+  const session = await auth();
+  const q = req.nextUrl.searchParams;
+  const id = q.get('id');
+  const batch = q.get('batch');
+  const projectId = q.get('project_id');
+  if (!(id && ObjectId.isValid(id)) && !(batch && projectId)) return fail({ error: 'חסר מזהה', status: 400 });
+
+  const db = await getDb();
+  const col = db.collection('EXPENSE_ENTRIES');
+  const entries = await col.find(id ? { _id: new ObjectId(id) } : { project_id: projectId, upload_batch_id: batch }).toArray();
+  if (entries.length === 0) return fail({ error: 'לא נמצאו שורות למחיקה', status: 404 });
+
+  const access = await getProjectAccess(db, entries[0].project_id, getSettlementRole(session), session?.user?.email);
+  if ('error' in access) return fail(access);
+  const denied = checkWritable(access, entries[0].kind) ?? checkRemovable(access, entries);
+  if (denied) return fail(denied);
+
+  await auditExpenses(db, id ? 'delete_row' : 'delete_file', entries[0].project_id, entries, session?.user?.email ?? '');
+  const result = await col.deleteMany({ _id: { $in: entries.map((e) => e._id) } });
   return NextResponse.json({ ok: true, deleted: result.deletedCount });
 }
