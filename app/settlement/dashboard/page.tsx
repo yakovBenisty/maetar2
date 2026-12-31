@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
+import { NO_OPERATOR } from '@/lib/dashboard';
 import { boardToCells, buildBoard, type BoardStatus } from '@/lib/summary-board';
 
 type Row = BoardStatus & { project: { budget_year: string }; breakdown: { operatorBudgetIsNegative: boolean } };
 
 const ALL = '';
-const NONE = '__none__'; // פרויקטים שלא הוגדר להם מפעיל
+const NONE = NO_OPERATOR;
 
 /** שקלים שלמים, כמו בגיליון. עיגול שמגיע לאפס מוצג כ-0 ולא כ-"-0". */
 function money(n: number): string {
@@ -37,6 +38,11 @@ export default function SettlementDashboardPage() {
     if (status === 'loading') return;
     if (!canManage) router.replace('/');
   }, [status, canManage, router]);
+
+  // כרטיס המפעיל בדשבורד פותח את הלוח מסונן
+  useEffect(() => {
+    setOperator(new URLSearchParams(window.location.search).get('operator') ?? ALL);
+  }, []);
 
   useEffect(() => {
     if (!canManage) return;

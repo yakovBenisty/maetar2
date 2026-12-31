@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { AgGridReact } from 'ag-grid-react';
 import { ModuleRegistry, AllCommunityModule, ColDef } from 'ag-grid-community';
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-alpine.css';
+import { ymLabel } from '@/lib/dashboard';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -13,7 +15,8 @@ interface IncomeRow {
   name: string;
   calcMonth: string;
   tachulaMonth: string;
-  total: number;
+  total: number; // יתרת_ביצוע_החודש
+  payment: number; // הפרש_לתשלום, כמו בדשבורד ובהתחשבנות
   rowsCount: number;
 }
 
@@ -39,8 +42,16 @@ const columnDefs: ColDef<IncomeRow>[] = [
   { field: 'calcMonth', headerName: 'חודש חישוב', width: 130, filter: true },
   { field: 'tachulaMonth', headerName: 'חודש תחולה', width: 130, filter: true },
   {
-    field: 'total',
+    field: 'payment',
     headerName: 'הפרש לתשלום',
+    type: 'numericColumn',
+    flex: 1,
+    minWidth: 160,
+    valueFormatter: (p: { value: unknown }) => fmtNum(p.value),
+  },
+  {
+    field: 'total',
+    headerName: 'יתרת ביצוע החודש',
     type: 'numericColumn',
     flex: 1,
     minWidth: 160,
@@ -49,11 +60,23 @@ const columnDefs: ColDef<IncomeRow>[] = [
   { field: 'rowsCount', headerName: 'מספר שורות מקור', width: 140, type: 'numericColumn' },
 ];
 
+/** חודש חישוב "MM/YYYY" כמספר YYYYMM */
+const toYm = (display: string) => Number(display.slice(3)) * 100 + Number(display.slice(0, 2));
+
 export default function IncomeReportPage() {
   const [rows, setRows] = useState<IncomeRow[]>([]);
   const [advanceComparison, setAdvanceComparison] = useState<AdvanceComparisonRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  // טווח חודשי חישוב מהכתובת, כשמגיעים מהדשבורד
+  const [range, setRange] = useState<{ from: number; to: number } | null>(null);
+
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    const from = Number(query.get('from'));
+    const to = Number(query.get('to')) || from;
+    if (from) setRange({ from, to });
+  }, []);
 
   useEffect(() => {
     fetch('/api/reports/income')
@@ -67,16 +90,33 @@ export default function IncomeReportPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  const totalSum = useMemo(() => rows.reduce((sum, r) => sum + (Number(r.total) || 0), 0), [rows]);
+  const shown = useMemo(
+    () => (range ? rows.filter((r) => toYm(r.calcMonth) >= range.from && toYm(r.calcMonth) <= range.to) : rows),
+    [rows, range]
+  );
+  const shownAdvances = useMemo(
+    () => (range ? advanceComparison.filter((r) => toYm(r.calcMonth) >= range.from && toYm(r.calcMonth) <= range.to) : advanceComparison),
+    [advanceComparison, range]
+  );
+  const sum = (field: 'payment' | 'total') => shown.reduce((s, r) => s + (Number(r[field]) || 0), 0);
 
   return (
     <div>
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-[#1f2328] mb-1">הכנסות משרד החינוך</h1>
         <p className="text-[#636c76] text-sm">
-          כל הסכומים (CHESHBONIT) מקובצים לפי נושא, חודש חישוב וחודש תחולה — הפרש לתשלום לכל שורה
+          כל הסכומים (CHESHBONIT) מקובצים לפי נושא, חודש חישוב וחודש תחולה
         </p>
       </div>
+
+      {range && (
+        <div className="mb-4 flex items-center gap-3 text-sm text-[#1f2328]">
+          <span className="px-3 py-1 rounded-full bg-[#ddf4ff] text-[#0969da]">
+            חודש חישוב: {range.from === range.to ? ymLabel(range.from) : `${ymLabel(range.from)} עד ${ymLabel(range.to)}`}
+          </span>
+          <Link href="/reports/income" onClick={() => setRange(null)} className="text-[#0969da] hover:underline">הצג את כל החודשים</Link>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="mb-4 p-3 bg-[#fff0f0] border border-[#ffb3b3] rounded-lg text-sm text-[#cf222e]">{errorMsg}</div>
@@ -84,9 +124,10 @@ export default function IncomeReportPage() {
 
       <div className="bg-white border border-[#d1d9e0] rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-[#d1d9e0] bg-[#f6f8fa] flex items-center justify-between">
-          <p className="text-xs text-[#636c76]">{rows.length} שורות מקובצות</p>
+          <p className="text-xs text-[#636c76]">{shown.length} שורות מקובצות</p>
           <p className="text-sm font-semibold text-[#1f2328]">
-            סה&quot;כ: {fmtNum(totalSum)} ₪
+            סה&quot;כ הפרש לתשלום: {fmtNum(sum('payment'))} ₪
+            <span className="font-normal text-[#636c76]"> · יתרת ביצוע החודש: {fmtNum(sum('total'))} ₪</span>
           </p>
         </div>
         {loading ? (
@@ -95,7 +136,7 @@ export default function IncomeReportPage() {
           <div className="ag-theme-alpine" style={{ height: 600, width: '100%' }}>
             <AgGridReact<IncomeRow>
               theme="legacy"
-              rowData={rows}
+              rowData={shown}
               columnDefs={columnDefs}
               enableRtl={true}
               defaultColDef={{ sortable: true, resizable: true }}
@@ -104,7 +145,7 @@ export default function IncomeReportPage() {
         )}
       </div>
 
-      {!loading && advanceComparison.length > 0 && (
+      {!loading && shownAdvances.length > 0 && (
         <div className="mt-6 bg-white border border-[#d1d9e0] rounded-xl overflow-hidden">
           <div className="px-6 py-4 border-b border-[#d1d9e0] bg-[#f6f8fa]">
             <h2 className="text-base font-semibold text-[#1f2328]">השוואת מקדמות — חשבוניות מול ידניים</h2>
@@ -125,7 +166,7 @@ export default function IncomeReportPage() {
               </tr>
             </thead>
             <tbody>
-              {advanceComparison.map((r, i) => (
+              {shownAdvances.map((r, i) => (
                 <tr key={i} className={`border-b border-[#f0f3f6] ${r.diff !== 0 ? 'bg-[#fff8c5]' : ''}`}>
                   <td className="px-4 py-2 text-[#1f2328]">{r.code}</td>
                   <td className="px-4 py-2 text-[#1f2328]">{r.name}</td>
