@@ -428,6 +428,14 @@ export default function PreparePage() {
     }
   }, [pastRuns]);
 
+  // כרטיס "הפקודה האחרונה" בדשבורד פותח את תוצאות הריצה. הפרמטר נמחק כדי שרענון לא ידרוס עבודה חדשה.
+  useEffect(() => {
+    const runId = new URLSearchParams(window.location.search).get('run');
+    if (!runId || pastRuns.length === 0) return;
+    window.history.replaceState(null, '', '/prepare');
+    handleRestore(runId);
+  }, [pastRuns, handleRestore]);
+
   const handleProcess = useCallback(async (keepTab?: boolean) => {
     if (!calcMonth && !splitMonth && !valueDate) {
       setErrorMsg('יש לבחור חודש חישוב, חודש פיצול ותאריך ערך');
