@@ -5,7 +5,7 @@ import { NAV, activeHref, navFor, type NavEntry } from '../lib/nav-items.ts';
 
 const hrefs = (entries: NavEntry[]) => entries.flatMap((e) => ('group' in e ? e.items.map((i) => i.href) : [e.href]));
 const COMMON = ['/', '/upload', '/mitar-sync', '/prepare', '/runs', '/rikhuz', '/reports', '/reports/income', '/mapping', '/audit', '/kindergarten-control', '/authority-files', '/noseme', '/mosdot'];
-const SETTLEMENT = ['/projects', '/settlement/dashboard', '/settlement/operator-report', '/operators']; // /operators was added after the regrouping
+const SETTLEMENT = ['/projects', '/settlement/dashboard', '/settlement/operator-report', '/settlement/notices', '/operators']; // the last two were added after the regrouping
 
 test('every screen appears in the menu exactly once', () => {
   const pages = (readdirSync(new URL('../app', import.meta.url), { recursive: true }) as string[])

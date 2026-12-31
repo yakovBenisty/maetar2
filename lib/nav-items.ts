@@ -54,6 +54,7 @@ export const NAV: NavEntry[] = [
     items: [
       { href: '/projects', label: 'פרויקטים', icon: '📂', settlementOnly: true },
       { href: '/settlement/dashboard', label: 'לוח ריכוז פרויקטים', icon: '📊', settlementOnly: true, managerOnly: true },
+      { href: '/settlement/notices', label: 'הודעות חיוב למפעיל', icon: '✉️', settlementOnly: true, managerOnly: true },
       { href: '/settlement/operator-report', label: 'דוח מפעיל מאוחד', icon: '🧾', settlementOnly: true },
     ],
   },
