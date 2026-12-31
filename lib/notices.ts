@@ -28,6 +28,7 @@ export interface NoticeLine {
   breakdown: SettlementBreakdown;
   amount: number;
   paid: number;
+  paid_date: string | Date | null;
   status: ChargeStatus;
 }
 
@@ -36,14 +37,20 @@ export interface Notice {
   operator_name: string;
   created_at: string | Date;
   created_by: string;
-  paid_date: string | Date | null;
-  /** mixed: שורות שעודכנו בנפרד במסך הפרויקט, ולכן אינן באותו מצב */
-  status: ChargeStatus | 'mixed';
+  /** partial: שולם חלק מהשורות או חלק מהסכום. mixed: שורות במצבים שונים בלי שנרשם תשלום */
+  status: ChargeStatus | 'partial' | 'mixed';
   lines: NoticeLine[];
   total: number;
+  paid_total: number;
 }
 
 const cents = (n: number) => Math.round(n * 100) / 100 || 0;
+
+function noticeStatus(lines: NoticeLine[]): Notice['status'] {
+  const statuses = new Set(lines.map((l) => l.status));
+  if (statuses.has('paid')) return lines.every((l) => l.status === 'paid' && cents(l.paid) === cents(l.amount)) ? 'paid' : 'partial';
+  return statuses.size === 1 ? lines[0].status : 'mixed';
+}
 
 export function buildNotices(
   runs: NoticeRun[],
@@ -52,7 +59,6 @@ export function buildNotices(
   const groups = new Map<string, NoticeRun[]>();
   for (const r of runs) groups.set(r.notice_id, [...(groups.get(r.notice_id) ?? []), r]);
   return [...groups].map(([id, group]) => {
-    const statuses = new Set(group.map(chargeStatus));
     const lines = group.map((r) => {
       const p = projects.get(r.project_id);
       return {
@@ -63,6 +69,7 @@ export function buildNotices(
         breakdown: r.breakdown,
         amount: r.suggested_amount,
         paid: r.paid_total,
+        paid_date: r.paid_date ?? null,
         status: chargeStatus(r),
       };
     });
@@ -71,10 +78,10 @@ export function buildNotices(
       operator_name: group[0].operator_name,
       created_at: group[0].created_at,
       created_by: group[0].created_by,
-      paid_date: group.find((r) => r.paid_date)?.paid_date ?? null,
-      status: statuses.size === 1 ? [...statuses][0] : 'mixed' as const,
+      status: noticeStatus(lines),
       lines,
       total: cents(lines.reduce((sum, l) => sum + l.amount, 0)),
+      paid_total: cents(lines.reduce((sum, l) => sum + l.paid, 0)),
     };
   }).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 }
