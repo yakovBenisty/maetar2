@@ -11,7 +11,7 @@ const KIND_STYLE = {
 
 /** ההתחשבנות כחישוב אנכי: סימן, תיאור וסכום. */
 export default function SettlementStatement({ lines, small }: { lines: SettlementLine[]; small?: boolean }) {
-  const overpaid = lines.some((l) => l.kind === 'balance' && l.value < -0.005);
+  const overpaid = (lines.at(-1)?.value ?? 0) < -0.005; // השורה האחרונה היא היתרה, אחרי תשלום או קיזוז שנרשם
   return (
     <div className="max-w-2xl">
       <table className={`w-full ${small ? 'text-xs' : 'text-sm'}`}>
