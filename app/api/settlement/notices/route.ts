@@ -17,7 +17,7 @@ export async function GET() {
   const db = await getDb();
   const runs = await db
     .collection('SETTLEMENT_RUNS')
-    .find({ notice_id: { $exists: true } }, { projection: { breakdown: 0, paid_audit: 0 } })
+    .find({ notice_id: { $exists: true } }, { projection: { paid_audit: 0 } })
     .sort({ _id: 1 })
     .toArray();
   const ids = [...new Set(runs.map((r) => String(r.project_id)))].map((id) => new ObjectId(id));

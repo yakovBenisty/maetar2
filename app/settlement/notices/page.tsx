@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
+import NoticeDocument from '@/app/components/NoticeDocument';
 import { chargeAmount } from '@/lib/charges';
 import type { Notice, NoticeLine } from '@/lib/notices';
 import type { BoardStatus } from '@/lib/summary-board';
@@ -110,7 +111,8 @@ export default function NoticesPage() {
   }
 
   return (
-    <div className="max-w-5xl">
+    <div className="max-w-5xl print:max-w-none">
+      <style>{'@media print { @page { size: A4 landscape; margin: 10mm; } html, body { background: white !important; } }'}</style>
       <div className="print:hidden">
         <h1 className="text-xl font-bold text-[#1f2328]">הודעות חיוב למפעיל</h1>
         <p className="text-sm text-[#636c76] mt-0.5 mb-4">הודעה אחת לכל הפרויקטים של המפעיל: יתרה בפלוס לתשלום, יתרה במינוס לקיזוז, וסה&quot;כ. התשלום נרשם בכל פרויקט בנפרד.</p>
@@ -166,14 +168,14 @@ export default function NoticesPage() {
       </div>
 
       {shown.map((n) => (
-        <section key={n._id} className={`mb-3 bg-white border border-[#d1d9e0] rounded-xl overflow-hidden print:border-0 ${openId === n._id ? '' : 'print:hidden'}`}>
-          <div className="px-4 py-3 flex items-center gap-3 flex-wrap text-sm">
-            <strong className="print:text-lg"><span className="hidden print:inline">הודעת חיוב: </span>{n.operator_name}</strong>
+        <section key={n._id} className={`mb-3 bg-white border border-[#d1d9e0] rounded-xl overflow-hidden print:border-0 print:rounded-none ${openId === n._id ? '' : 'print:hidden'}`}>
+          <div className="px-4 py-3 flex items-center gap-3 flex-wrap text-sm print:hidden">
+            <strong>{n.operator_name}</strong>
             <span className="text-[#636c76]">{date(n.created_at)}</span>
             <span className={`px-2 py-0.5 rounded-full text-xs ${STATUS[n.status].color}`}>{STATUS[n.status].text}{n.status === 'paid' && n.paid_date ? ` ${date(n.paid_date)}` : ''}</span>
             <Money value={n.total} bold />
             <span className="flex-1" />
-            <span className="flex items-center gap-2 print:hidden">
+            <span className="flex items-center gap-2">
               {payingId === n._id ? (
                 <>
                   <input aria-label="תאריך תשלום" type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} className="border border-[#d1d9e0] rounded px-2 py-1 text-xs" />
@@ -197,7 +199,12 @@ export default function NoticesPage() {
               <button aria-expanded={openId === n._id} onClick={() => setOpenId(openId === n._id ? null : n._id)} className="text-xs text-[#0969da] hover:underline">{openId === n._id ? 'סגור פירוט' : `פירוט (${n.lines.length} פרויקטים)`}</button>
             </span>
           </div>
-          {openId === n._id && <NoticeTable lines={n.lines} total={n.total} />}
+          {openId === n._id && (
+            <>
+              <div className="print:hidden"><NoticeTable lines={n.lines} total={n.total} /></div>
+              <div className="hidden print:block"><NoticeDocument notice={n} /></div>
+            </>
+          )}
         </section>
       ))}
     </div>
@@ -209,7 +216,7 @@ function NoticeTable({ lines, total }: { lines: NoticeLine[]; total: number }) {
     <table className="w-full text-sm border-t border-[#d1d9e0]">
       <thead>
         <tr className="bg-[#f6f8fa] text-xs text-[#636c76]">
-          <th className={cell}>פרויקט</th><th className={cell}>שנה</th><th className={cell}>סעיף</th><th className={cell}>סכום</th><th className={`${cell} print:hidden`}>רישום בפרויקט</th>
+          <th className={cell}>פרויקט</th><th className={cell}>שנה</th><th className={cell}>סעיף</th><th className={cell}>סכום</th><th className={`${cell}`}>רישום בפרויקט</th>
         </tr>
       </thead>
       <tbody>
@@ -219,11 +226,11 @@ function NoticeTable({ lines, total }: { lines: NoticeLine[]; total: number }) {
             <td className={`${cell} text-[#636c76]`}>{l.budget_year}</td>
             <td className={`${cell} text-[#636c76]`}>{l.tabar_section}</td>
             <td className={cell}><Money value={l.amount} /></td>
-            <td className={`${cell} text-xs text-[#636c76] print:hidden`}>{LINE_STATUS[l.status]}{l.status === 'paid' && l.paid !== l.amount && <> <Money value={l.paid} /></>}</td>
+            <td className={`${cell} text-xs text-[#636c76]`}>{LINE_STATUS[l.status]}{l.status === 'paid' && l.paid !== l.amount && <> <Money value={l.paid} /></>}</td>
           </tr>
         ))}
         <tr className="bg-[#ddf4ff] font-bold">
-          <td className={cell} colSpan={3}>{totalLabel(total)}</td><td className={cell}><Money value={total} bold /></td><td className="print:hidden" />
+          <td className={cell} colSpan={3}>{totalLabel(total)}</td><td className={cell}><Money value={total} bold /></td><td />
         </tr>
       </tbody>
     </table>
