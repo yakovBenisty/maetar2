@@ -186,7 +186,7 @@ function OperatorBalances() {
                 {b.projects === 1 ? 'פרויקט פתוח אחד' : `${b.projects} פרויקטים פתוחים`}
                 {b.negativeProjects > 0 && <span className="text-[#cf222e]"> · {b.negativeProjects} במינוס</span>}
               </p>
-              {b.pending > 0 && <p className="text-sm text-[#9a6700]">מתוכה ממתין לאישור תשלום: <bdi dir="ltr">{money(b.pending)}</bdi></p>}
+              {Math.round(b.pending) !== 0 && <p className="text-sm text-[#9a6700]">מתוכה ממתין לאישור תשלום או קיזוז: <bdi dir="ltr">{money(b.pending)}</bdi></p>}
               <p className="text-xs text-[#0969da] mt-3">לפירוט הפרויקטים ←</p>
             </Link>
           ))}

@@ -31,7 +31,7 @@ export interface OperatorBalance {
   projects: number;
   /** פרויקטים שהיתרה שלהם במינוס */
   negativeProjects: number;
-  /** חלק מהיתרה שכבר הוצאה עליו הודעת חיוב וממתין לאישור תשלום */
+  /** חלק מהיתרה שכבר הוצאה עליו הודעת חיוב וממתין לאישור תשלום או קיזוז; שלילי בהודעת קיזוז */
   pending: number;
 }
 
