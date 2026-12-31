@@ -144,6 +144,7 @@ interface RunRecord {
   source?: 'legacy_import' | 'server' | string;
   source_tab?: string;
   snapshot_date?: string;
+  notice_id?: string;
 }
 
 const n0 = (v: number | null | undefined): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
@@ -1092,7 +1093,7 @@ export default function ProjectDetailPage() {
                         ) : money(runPaidCumulative(r))}
                       </td>
                       <td className="px-4 py-2 font-mono font-bold"><span dir="ltr" className={runBalance(r) < -0.005 ? 'text-[#cf222e]' : 'text-[#1f2328]'}>{money(runBalance(r))}</span></td>
-                      <td className="px-4 py-2 text-xs">{isLegacy(r) ? <span className="text-[#636c76]">היסטורי ({r.source_tab})</span> : <ChargeBadge run={r} />}</td>
+                      <td className="px-4 py-2 text-xs">{isLegacy(r) ? <span className="text-[#636c76]">היסטורי ({r.source_tab})</span> : <><ChargeBadge run={r} />{r.notice_id && <span className="block mt-1 text-[#636c76]">בהודעה מרוכזת</span>}</>}</td>
                       <td className="px-4 py-2 whitespace-nowrap">
                         <button onClick={() => setExpandedRunId(expandedRunId === r._id ? null : r._id)} className="text-xs text-[#0969da] hover:underline">
                           {expandedRunId === r._id ? 'סגור פרטים' : 'פתח פרטים'}

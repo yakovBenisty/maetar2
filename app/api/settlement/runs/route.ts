@@ -74,6 +74,9 @@ export async function POST(req: NextRequest) {
 
   const col = db.collection('SETTLEMENT_RUNS');
   const pending = await col.findOne({ project_id: body.project_id, status: 'pending' });
+  if (pending?.notice_id) {
+    return NextResponse.json({ ok: false, error: 'הפרויקט כלול בהודעת חיוב מרוכזת שממתינה. החלפה שלו לבד תשנה את הסה"כ, ולכן יש להוציא אותה מחדש במסך "הודעות חיוב למפעיל".' }, { status: 409 });
+  }
   if (pending && !body.replace_pending) {
     return NextResponse.json({ ok: false, pending: true, error: `כבר יש הודעת חיוב שממתינה בסך ${pending.suggested_amount}` }, { status: 409 });
   }
