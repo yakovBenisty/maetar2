@@ -64,6 +64,7 @@ export const NAV: NavEntry[] = [
       { href: '/noseme', label: 'נושאים', icon: '🏷️' },
       { href: '/mapping', label: 'מיפוי נושאים', icon: '🗂️' },
       { href: '/mosdot', label: 'מוסדות', icon: '🏫' },
+      { href: '/operators', label: 'מפעילים', icon: '🤝', managerOnly: true },
       { href: '/users', label: 'משתמשים', icon: '👥', adminOnly: true },
     ],
   },

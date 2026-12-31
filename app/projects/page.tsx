@@ -177,6 +177,8 @@ export default function ProjectsPage() {
       setNewOperatorName('');
       setNewOperatorEmails('');
       setAddingOperator(false);
+    } else {
+      setError(data.error ?? 'שגיאה בהוספת מפעיל');
     }
   }
 

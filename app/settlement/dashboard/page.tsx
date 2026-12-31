@@ -9,6 +9,7 @@ import { boardToCells, buildBoard, type BoardStatus } from '@/lib/summary-board'
 type Row = BoardStatus & { project: { budget_year: string }; breakdown: { operatorBudgetIsNegative: boolean } };
 
 const ALL = '';
+const NONE = '__none__'; // פרויקטים שלא הוגדר להם מפעיל
 
 /** שקלים שלמים, כמו בגיליון. עיגול שמגיע לאפס מוצג כ-0 ולא כ-"-0". */
 function money(n: number): string {
@@ -54,10 +55,11 @@ export default function SettlementDashboardPage() {
   }
 
   const operators = [...new Set(rows.map((r) => r.project.operator_name).filter(Boolean))].sort();
-  const shown = operator === ALL ? rows : rows.filter((r) => r.project.operator_name === operator);
+  const shown = operator === ALL ? rows : rows.filter((r) => r.project.operator_name === (operator === NONE ? '' : operator));
+  const operatorLabel = operator === ALL ? 'כל המפעילים' : operator === NONE ? 'ללא מפעיל' : operator;
   const board = buildBoard(shown);
   const today = new Date().toLocaleDateString('he-IL');
-  const title = `ריכוז התחשבנות פרויקטים${operator ? ` — ${operator}` : ''} — ${today}`;
+  const title = `ריכוז התחשבנות פרויקטים — ${operatorLabel} — ${today}`;
 
   async function handleExcel() {
     const XLSX = await import('xlsx');
@@ -78,19 +80,22 @@ export default function SettlementDashboardPage() {
       <div className="mb-4 flex items-end justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-xl font-bold text-[#1f2328]">לוח ריכוז פרויקטים</h1>
-          <p className="text-sm text-[#636c76] mt-0.5">{operator && `${operator} · `}הפרויקטים הפתוחים, נכון ל-{today}</p>
+          <p className="text-sm text-[#636c76] mt-0.5">{operatorLabel} · {shown.length} פרויקטים פתוחים, נכון ל-{today}</p>
         </div>
         <div className="flex items-center gap-2 print:hidden">
-          {operators.length > 1 && (
-            <select aria-label="מפעיל" value={operator} onChange={(e) => setOperator(e.target.value)} className={button}>
-              <option value={ALL}>כל המפעילים</option>
-              {operators.map((o) => <option key={o} value={o}>{o}</option>)}
-            </select>
-          )}
           <button onClick={handleExcel} disabled={shown.length === 0} className={button}>ייצוא ל-Excel</button>
           <button onClick={() => window.print()} disabled={shown.length === 0} className={button}>הדפסה</button>
         </div>
       </div>
+
+      <label className="mb-4 flex items-center gap-2 text-sm text-[#1f2328] print:hidden">
+        מפעיל:
+        <select value={operator} onChange={(e) => setOperator(e.target.value)} className={`${button} min-w-56`}>
+          <option value={ALL}>כל המפעילים</option>
+          {operators.map((o) => <option key={o} value={o}>{o}</option>)}
+          {rows.some((r) => !r.project.operator_name) && <option value={NONE}>ללא מפעיל</option>}
+        </select>
+      </label>
 
       {error && <div role="alert" className="mb-4 p-3 bg-[#fff0f0] border border-[#ffb3b3] rounded-lg text-sm text-[#cf222e]">{error}</div>}
 

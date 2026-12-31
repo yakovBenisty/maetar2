@@ -54,12 +54,14 @@ export async function POST(req: NextRequest) {
   }
 
   const db = await getDb();
+  // המיילים נלקחים מרשומת המפעיל: טופס שנפתח לפני עריכת המפעיל היה מחזיר גישה שהוסרה
+  const operator = operator_name ? await db.collection('OPERATORS').findOne({ name: operator_name }, { projection: { emails: 1 } }) : null;
   const doc: Record<string, unknown> = {
     name,
     budget_year,
     model,
     operator_name: operator_name ?? '',
-    operator_emails: Array.isArray(operator_emails) ? operator_emails.filter(Boolean) : [],
+    operator_emails: operator ? operator.emails ?? [] : Array.isArray(operator_emails) ? operator_emails.filter(Boolean) : [],
     tabar_section: tabar_section ?? '',
     noseme_codes: Array.isArray(noseme_codes) ? noseme_codes.map(String).filter(Boolean) : [],
     date_from: new Date(date_from),
