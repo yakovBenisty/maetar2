@@ -33,6 +33,8 @@ export interface ProjectStatus {
     budget_year: string;
     model: string;
     status: string;
+    operator_name: string;
+    tabar_section: string;
     noseme_codes: string[];
     mosad_codes: string[];
   };
@@ -184,6 +186,8 @@ export async function computeProjectStatus(projectId: string): Promise<ProjectSt
       budget_year: project.budget_year,
       model: project.model,
       status: project.status,
+      operator_name: String(project.operator_name ?? ''),
+      tabar_section: String(project.tabar_section ?? ''),
       noseme_codes: nosemeCodes,
       mosad_codes: mosadCodes,
     },

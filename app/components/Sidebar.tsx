@@ -133,7 +133,7 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
 
       {/* Sidebar */}
       <aside
-        className={`
+        className={`print:hidden 
           fixed top-0 right-0 h-full w-56 bg-white border-l border-[#d1d9e0] z-40
           flex flex-col
           transition-transform duration-300 ease-in-out
