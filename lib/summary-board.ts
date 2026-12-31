@@ -32,7 +32,7 @@ const ROWS: RowSpec[] = [
   { label: `- ${OVERRUN_LABEL}`, value: (s) => s.breakdown.receivablePending },
   { label: 'סה"כ יתרה לתשלום', value: (s) => s.breakdown.calculatedTotal, kind: 'balance' },
   // לא קיים בגיליון: חלק מהיתרה שכבר הוצאה עליו הודעת חיוב
-  { label: 'מתוך היתרה: ממתין לאישור תשלום', value: (s) => s.pendingCharge?.amount ?? 0, kind: 'info' },
+  { label: 'מתוך היתרה: ממתין לאישור תשלום או קיזוז', value: (s) => s.pendingCharge?.amount ?? 0, kind: 'info' },
 ];
 
 export interface BoardRow {

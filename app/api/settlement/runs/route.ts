@@ -75,12 +75,12 @@ export async function POST(req: NextRequest) {
   const col = db.collection('SETTLEMENT_RUNS');
   const pending = await col.findOne({ project_id: body.project_id, status: 'pending' });
   if (pending && !body.replace_pending) {
-    return NextResponse.json({ ok: false, pending: true, error: `כבר יש הודעת חיוב שממתינה לתשלום בסך ${pending.suggested_amount}` }, { status: 409 });
+    return NextResponse.json({ ok: false, pending: true, error: `כבר יש הודעת חיוב שממתינה בסך ${pending.suggested_amount}` }, { status: 409 });
   }
 
   const { breakdown } = await computeProjectStatus(body.project_id);
   const amount = chargeAmount(breakdown.calculatedTotal);
-  if (amount === null) return NextResponse.json({ ok: false, error: 'אין יתרה לתשלום בפרויקט' }, { status: 400 });
+  if (amount === null) return NextResponse.json({ ok: false, error: 'היתרה בפרויקט מאוזנת, אין על מה להוציא הודעת חיוב' }, { status: 400 });
 
   const now = new Date();
   const createdBy = session?.user?.email ?? '';

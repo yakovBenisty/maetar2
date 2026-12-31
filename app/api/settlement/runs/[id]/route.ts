@@ -3,7 +3,7 @@ import { MongoServerError, ObjectId } from 'mongodb';
 import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole, canManageSettlement } from '@/lib/settlement-auth';
-import { TRANSITIONS, type ChargeStatus } from '@/lib/charges';
+import { isValidPayment, TRANSITIONS, type ChargeStatus } from '@/lib/charges';
 
 const bad = (error: string, status = 400) => NextResponse.json({ ok: false, error }, { status });
 
@@ -31,7 +31,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   const setsAmount = isOld || body.action === 'paid';
   const amount = setsAmount ? Number(body.paid_total) : 0;
-  if (setsAmount && (body.paid_total == null || !Number.isFinite(amount) || amount < 0 || (!isOld && amount === 0))) return bad('סכום שולם לא תקין');
+  if (isOld && (body.paid_total == null || !Number.isFinite(amount) || amount < 0)) return bad('סכום שולם לא תקין');
+  if (!isOld && setsAmount && (body.paid_total == null || !isValidPayment(run.suggested_amount, amount))) {
+    return bad(run.suggested_amount < 0 ? 'בהודעת חיוב במינוס יש לרשום סכום במינוס' : 'סכום שולם לא תקין');
+  }
   const paidDate = body.action === 'paid' ? new Date(body.paid_date ?? '') : null;
   if (paidDate && Number.isNaN(paidDate.getTime())) return bad('תאריך התשלום לא תקין');
 

@@ -169,8 +169,11 @@ function runGross(r: RunRecord): number {
 function runPaidCumulative(r: RunRecord): number {
   return isLegacy(r) ? n0(r.paid_total) : n0(r.breakdown.previouslyPaidTotal) + n0(r.paid_total);
 }
-/** הודעת חיוב עם סכום לתשלום. צילומי מצב מהגיליון אינם הודעות חיוב ומוצגים רק בהיסטוריה. */
-const isCharge = (r: RunRecord): boolean => !isLegacy(r) && (r.suggested_amount ?? n0(r.breakdown.calculatedTotal)) > 0;
+/** הודעת חיוב לתשלום או לקיזוז. צילומי מצב מהגיליון, ודוחות ישנים שלא היה בהם מה לשלם, מוצגים רק בהיסטוריה. */
+const isCharge = (r: RunRecord): boolean =>
+  !isLegacy(r) && (r.suggested_amount != null ? r.suggested_amount !== 0 : n0(r.breakdown.calculatedTotal) > 0);
+/** הודעה במינוס: סכום שיש לקזז מהמפעיל */
+const isOffset = (r: RunRecord): boolean => n0(r.suggested_amount) < 0;
 /** חלק הרשות שנוכה מההכנסה, כולל קיזוזי המשרד */
 const runRashut = (r: RunRecord): number => (isLegacy(r) ? n0(r.breakdown.rashutExpensesTotal) : n0(r.breakdown.rashutShareEffective));
 function runBalance(r: RunRecord): number {
@@ -479,9 +482,12 @@ export default function ProjectDetailPage() {
   async function handleCreateRun() {
     if (!breakdown) return;
     const replace = pendingCharge !== null;
+    const offset = breakdown.calculatedTotal < 0;
     const question = replace
-      ? `יש הודעת חיוב שממתינה לתשלום בסך ${money(pendingCharge.amount)} ₪. להוציא הודעה חדשה במקומה, בסך ${money(breakdown.calculatedTotal)} ₪?`
-      : `להוציא הודעת חיוב בסך ${money(breakdown.calculatedTotal)} ₪? היתרה תרד רק אחרי שתאשר ששולם.`;
+      ? `יש הודעת חיוב שממתינה בסך ${money(pendingCharge.amount)} ₪. להוציא הודעה חדשה במקומה, בסך ${money(breakdown.calculatedTotal)} ₪?`
+      : offset
+        ? `היתרה במינוס. להוציא הודעת חיוב על ${money(breakdown.calculatedTotal)} ₪, לקיזוז מהמפעיל? היתרה תתעדכן רק אחרי שתאשר שהקיזוז בוצע.`
+        : `להוציא הודעת חיוב בסך ${money(breakdown.calculatedTotal)} ₪? היתרה תרד רק אחרי שתאשר ששולם.`;
     if (!confirm(question)) return;
     setCreatingRun(true);
     setError('');
@@ -530,7 +536,7 @@ export default function ProjectDetailPage() {
 
   function handleSavePaid(r: RunRecord) {
     const amount = Number(editAmount);
-    if (r.suggested_amount != null && amount > r.suggested_amount && !confirm(`הסכום גבוה מהמוצע (${money(r.suggested_amount)} ₪). לאשר בכל זאת?`)) return;
+    if (r.suggested_amount != null && Math.abs(amount) > Math.abs(r.suggested_amount) && !confirm(`הסכום גבוה מהמוצע (${money(r.suggested_amount)} ₪). לאשר בכל זאת?`)) return;
     updateRun(r, { ...(r.status ? { action: 'paid', paid_date: editDate } : {}), paid_total: amount, note: editNote });
   }
 
@@ -667,7 +673,7 @@ export default function ProjectDetailPage() {
               <SettlementStatement lines={settlementLines(breakdown, 'יתרה לתשלום למפעיל')} />
               {pendingCharge && (
                 <div className="p-3 bg-[#ddf4ff] border border-[#54aeff] rounded-lg text-sm text-[#0550ae]">
-                  מתוך היתרה, {money(pendingCharge.amount)} ₪ כבר בהודעת חיוב מ-{new Date(pendingCharge.issuedAt).toLocaleDateString('he-IL')} שממתינה לאישור תשלום.
+                  מתוך היתרה, {money(pendingCharge.amount)} ₪ כבר בהודעת חיוב מ-{new Date(pendingCharge.issuedAt).toLocaleDateString('he-IL')} {pendingCharge.amount < 0 ? 'שממתינה לקיזוז מהמפעיל' : 'שממתינה לאישור תשלום'}.
                 </div>
               )}
               {breakdown.reservationsTotal !== 0 && params.length > 0 && !params.some((p) => p.reservations_mode) && (
@@ -1080,7 +1086,7 @@ export default function ProjectDetailPage() {
                             <input aria-label="סכום ששולם" type="number" step="0.01" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className="w-28 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />
                             {r.status && <input aria-label="תאריך תשלום" type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)} className="border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />}
                             <input value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder="הערה" className="w-24 border border-[#d1d9e0] rounded px-1 py-0.5 text-xs" />
-                            <button onClick={() => handleSavePaid(r)} className="text-xs text-[#1a7f37] font-medium">{r.status ? 'אשר ששולם' : 'שמור'}</button>
+                            <button onClick={() => handleSavePaid(r)} className="text-xs text-[#1a7f37] font-medium">{!r.status ? 'שמור' : isOffset(r) ? 'אשר שקוזז' : 'אשר ששולם'}</button>
                             <button onClick={() => setEditingRunId(null)} className="text-xs text-[#636c76]">ביטול</button>
                           </div>
                         ) : money(runPaidCumulative(r))}
@@ -1093,9 +1099,9 @@ export default function ProjectDetailPage() {
                         </button>
                         {canManage && !locked && !isLegacy(r) && editingRunId !== r._id && (
                           <>
-                            {r.status === 'pending' && <button onClick={() => openEditPaid(r)} className="text-xs text-white bg-[#1f883d] rounded px-2 py-0.5 mr-2">שולם</button>}
-                            {r.status === 'pending' && <button onClick={() => confirm('לסמן שההודעה לא שולמה ולסגור אותה? היתרה לא תשתנה.') && updateRun(r, { action: 'not_paid' })} className="text-xs border border-[#d1d9e0] rounded px-2 py-0.5 mr-1">לא שולם</button>}
-                            {(r.status === 'paid' || r.status === 'not_paid') && <button onClick={() => confirm('להחזיר את ההודעה למצב ממתין לתשלום?') && updateRun(r, { action: 'reopen' })} className="text-xs text-[#0969da] hover:underline mr-2">בטל סימון</button>}
+                            {r.status === 'pending' && <button onClick={() => openEditPaid(r)} className="text-xs text-white bg-[#1f883d] rounded px-2 py-0.5 mr-2">{isOffset(r) ? 'קוזז' : 'שולם'}</button>}
+                            {r.status === 'pending' && <button onClick={() => confirm(isOffset(r) ? 'לסמן שהקיזוז לא בוצע ולסגור את ההודעה? היתרה לא תשתנה.' : 'לסמן שההודעה לא שולמה ולסגור אותה? היתרה לא תשתנה.') && updateRun(r, { action: 'not_paid' })} className="text-xs border border-[#d1d9e0] rounded px-2 py-0.5 mr-1">{isOffset(r) ? 'לא קוזז' : 'לא שולם'}</button>}
+                            {(r.status === 'paid' || r.status === 'not_paid') && <button onClick={() => confirm('להחזיר את ההודעה למצב ממתין?') && updateRun(r, { action: 'reopen' })} className="text-xs text-[#0969da] hover:underline mr-2">בטל סימון</button>}
                             {!r.status && <button onClick={() => openEditPaid(r)} className="text-xs text-[#0969da] hover:underline mr-2">עדכן תשלום</button>}
                           </>
                         )}
@@ -1159,8 +1165,12 @@ const CHARGE_LABELS: Record<ChargeStatus, { text: string; color: string }> = {
   replaced: { text: 'הוחלפה', color: 'bg-[#f0f3f6] text-[#636c76]' },
 };
 
+const OFFSET_LABELS: Record<ChargeStatus, string> = { pending: 'ממתין לקיזוז', paid: 'קוזז', not_paid: 'לא קוזז', replaced: 'הוחלפה' };
+
 function ChargeBadge({ run }: { run: RunRecord }) {
-  const { text, color } = CHARGE_LABELS[chargeStatus(run)];
+  const status = chargeStatus(run);
+  const { color } = CHARGE_LABELS[status];
+  const text = isOffset(run) ? OFFSET_LABELS[status] : CHARGE_LABELS[status].text;
   return (
     <span className={`inline-block px-2 py-0.5 rounded-full ${color}`}>
       {text}{run.paid_date ? ` ${new Date(run.paid_date).toLocaleDateString('he-IL')}` : ''}
@@ -1173,9 +1183,11 @@ function LiveRunDetails({ run }: { run: RunRecord }) {
     <SettlementStatement
       small
       lines={[
-        ...settlementLines(run.breakdown, 'לתשלום בהודעה זו'),
-        { sign: '-', label: 'שולם בפועל עבור הודעה זו', value: n0(run.paid_total) },
-        { sign: '=', label: 'יתרה אחרי התשלום', value: runBalance(run), kind: 'subtotal' },
+        ...settlementLines(run.breakdown, isOffset(run) ? 'לקיזוז בהודעה זו' : 'לתשלום בהודעה זו'),
+        isOffset(run)
+          ? { sign: '+', label: 'קוזז בפועל עבור הודעה זו', value: -n0(run.paid_total) }
+          : { sign: '-', label: 'שולם בפועל עבור הודעה זו', value: n0(run.paid_total) },
+        { sign: '=', label: isOffset(run) ? 'יתרה אחרי הקיזוז' : 'יתרה אחרי התשלום', value: runBalance(run), kind: 'subtotal' },
       ]}
     />
   );
