@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { Fragment, useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
+import SettlementStatement from '@/app/components/SettlementStatement';
+import { settlementLines, type LinesBreakdown } from '@/lib/settlement-lines';
 
 interface Row {
   project: { _id: string; name: string; budget_year: string };
-  breakdown: { calculatedTotal: number; operatorBudgetIsNegative: boolean };
+  breakdown: LinesBreakdown;
 }
 
 function money(n: number): string {
@@ -26,6 +28,7 @@ export default function OperatorReportPage() {
   const [totalBalance, setTotalBalance] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [openId, setOpenId] = useState<string | null>(null);
 
   useEffect(() => {
     if (status === 'loading') return;
@@ -93,26 +96,39 @@ export default function OperatorReportPage() {
                   <th className="px-4 py-3 text-xs font-medium text-[#636c76]">פרויקט</th>
                   <th className="px-4 py-3 text-xs font-medium text-[#636c76]">שנה</th>
                   <th className="px-4 py-3 text-xs font-medium text-[#636c76]">יתרה</th>
+                  <th className="px-4 py-3"></th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.project._id} className="border-b border-[#f0f3f6] hover:bg-[#f6f8fa]">
+                  <Fragment key={r.project._id}>
+                  <tr className="border-b border-[#f0f3f6] hover:bg-[#f6f8fa]">
                     <td className="px-4 py-2.5">
                       <Link href={`/projects/${r.project._id}`} className="text-[#0969da] hover:underline font-medium">{r.project.name}</Link>
                     </td>
                     <td className="px-4 py-2.5 text-[#636c76]">{r.project.budget_year}</td>
                     <td className={`px-4 py-2.5 font-mono ${r.breakdown.calculatedTotal < 0 ? 'text-[#cf222e]' : 'text-[#1f2328]'}`}>
-                      {money(r.breakdown.calculatedTotal)}
+                      <span dir="ltr">{money(r.breakdown.calculatedTotal)}</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-left">
+                      <button onClick={() => setOpenId(openId === r.project._id ? null : r.project._id)} aria-expanded={openId === r.project._id} className="text-xs text-[#0969da] hover:underline">
+                        {openId === r.project._id ? 'סגור פירוט' : 'פירוט החישוב'}
+                      </button>
                     </td>
                   </tr>
+                  {openId === r.project._id && (
+                    <tr className="border-b border-[#f0f3f6]">
+                      <td colSpan={4} className="px-4 py-3"><SettlementStatement small lines={settlementLines(r.breakdown)} /></td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
           </div>
           <div className="mt-4 p-4 bg-[#ddf4ff] border border-[#0969da] rounded-xl flex items-center justify-between">
             <span className="text-sm font-medium text-[#1f2328]">סה&quot;כ מאוחד לתשלום</span>
-            <span className="text-lg font-bold text-[#0969da] font-mono">{money(totalBalance)} ₪</span>
+            <span className="text-lg font-bold text-[#0969da] font-mono" dir="ltr">{money(totalBalance)} ₪</span>
           </div>
         </>
       ) : (

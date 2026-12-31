@@ -8,6 +8,8 @@ import ExpenseUpload, { type ExpenseKind } from '@/app/components/ExpenseUpload'
 import IncomeByMonth, { type IncomeMonthsData } from '@/app/components/IncomeByMonth';
 import { chargeStatus, type ChargeStatus } from '@/lib/charges';
 import MinistryReport from '@/app/components/MinistryReport';
+import SettlementStatement from '@/app/components/SettlementStatement';
+import { OVERRUN_LABEL, settlementLines } from '@/lib/settlement-lines';
 import MultiSelectSearch from '@/app/components/MultiSelectSearch';
 
 type ReservationsMode = 'expense' | 'deduct';
@@ -27,9 +29,6 @@ const KIND_LABELS: Record<ExpenseKind, string> = {
 };
 
 interface CategoryTotal { kind: ExpenseKind; category: string; total: number; rows: number }
-
-/** שיריונים שקוזזו בפועל; בדוחות שנשמרו לפני הוספת הפרמטר קוזז הסכום המלא. */
-const deductedReservations = (b: Breakdown): number => b.reservationsDeducted ?? n0(b.reservationsTotal);
 
 type ModelType = 'self' | 'operator' | 'joint';
 
@@ -177,7 +176,7 @@ const runRashut = (r: RunRecord): number => (isLegacy(r) ? n0(r.breakdown.rashut
 function runBalance(r: RunRecord): number {
   return isLegacy(r) ? n0(r.breakdown.calculatedTotal) : n0(r.breakdown.calculatedTotal) - n0(r.paid_total);
 }
-/** קיזוזים = ההפרש בין ביצוע+מקדמה לבין (שולם + יתרה): שיריונים, כספי הורים וכספים שטרם התקבלו. */
+/** קיזוזים = ההפרש בין ביצוע+מקדמה לבין (שולם + יתרה): שיריונים, כספי הורים וחריגה מתקציב. */
 function runOffsets(r: RunRecord): number {
   return runGross(r) - runPaidCumulative(r) - runBalance(r);
 }
@@ -644,11 +643,6 @@ export default function ProjectDetailPage() {
 
       {tab === 'מצב נוכחי' && breakdown && (() => {
         const lastLegacy = runs.filter(isLegacy)[0];
-        const ministry = n0(breakdown.ministryDeductionsTotal);
-        const opening = n0(breakdown.operatorExecutionOpeningTotal);
-        const execution = breakdown.executionTotal ?? breakdown.operatorExpensesTotal + breakdown.overheadAmount;
-        const pending = n0(breakdown.receivablePending);
-        const rashutOwn = breakdown.rashutShareEffective - ministry;
         return (
           <div className="space-y-4">
             {locked && lastLegacy && (
@@ -670,36 +664,7 @@ export default function ProjectDetailPage() {
                   ⚠️ תקציב הפעלה שלילי — הוצאות הרשות גבוהות מההכנסה. החישוב ממשיך כרגיל.
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
-                <Row label={'סה"כ התקבל ברשות (משרד החינוך)'} value={breakdown.incomeTotal} strong />
-                {ministry !== 0 && <Row label="קיזוז משרד — הזנה (נושאי חובה)" value={-ministry} />}
-                {(
-                  <Row
-                    label={
-                      breakdown.rashutSplitType && rashutOwn > breakdown.rashutExpensesTotal
-                        ? `הוצאות רשות (לפי החלק המוצהר — ${breakdown.rashutSplitType === 'percentage' ? `${(breakdown.rashutSplitValue! * 100).toFixed(1)}%` : 'סכום קבוע'})`
-                        : n0(breakdown.rashutOverheadPct) > 0 ? `הוצאות רשות (כולל תקורה ${(n0(breakdown.rashutOverheadPct) * 100).toFixed(1)}%)` : 'הוצאות רשות'
-                    }
-                    value={-rashutOwn}
-                  />
-                )}
-                <Row label="= תקציב הפעלה למפעיל" value={breakdown.operatorBudget} strong />
-                {opening !== 0 && <Row label="ביצוע מפעיל — יתרת פתיחה מהגיליון (כולל תקורה)" value={opening} />}
-                {(breakdown.operatorExpensesTotal !== 0 || n0(breakdown.reservationsInExecution) !== 0 || opening === 0) && (
-                  <>
-                    <Row label="הוצאות מפעיל שנטענו למערכת" value={breakdown.operatorExpensesTotal} />
-                    {n0(breakdown.reservationsInExecution) !== 0 && <Row label="שיריונים (נכללים בביצוע)" value={n0(breakdown.reservationsInExecution)} />}
-                    <Row label={`תקורה (${(breakdown.overheadPct * 100).toFixed(1)}%)`} value={breakdown.overheadAmount} />
-                  </>
-                )}
-                <Row label={'= סה"כ לתשלום בגין ביצוע ותקורה'} value={execution} strong />
-                <Row label={`מקדמה (${(breakdown.advancePct * 100).toFixed(1)}% מיתרת התקציב שטרם בוצעה)`} value={breakdown.advanceAmount} />
-                <Row label="קיזוז שיריונים" value={-deductedReservations(breakdown)} />
-                <Row label="קיזוז כספי הורים" value={-breakdown.parentPaymentsTotal} />
-                <Row label="כספים שעדיין לא התקבלו (ביצוע מעבר לתקציב)" value={-pending} />
-                <Row label={'סה"כ שולם עד היום'} value={-breakdown.previouslyPaidTotal} />
-                <Row label={'= סה"כ יתרה לתשלום למפעיל'} value={breakdown.calculatedTotal} strong highlight />
-              </div>
+              <SettlementStatement lines={settlementLines(breakdown, 'יתרה לתשלום למפעיל')} />
               {pendingCharge && (
                 <div className="p-3 bg-[#ddf4ff] border border-[#54aeff] rounded-lg text-sm text-[#0550ae]">
                   מתוך היתרה, {money(pendingCharge.amount)} ₪ כבר בהודעת חיוב מ-{new Date(pendingCharge.issuedAt).toLocaleDateString('he-IL')} שממתינה לאישור תשלום.
@@ -1087,10 +1052,10 @@ export default function ProjectDetailPage() {
                 <tr className="bg-[#f6f8fa] border-b border-[#d1d9e0] text-right">
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">תאריך</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">התקבל ברשות</th>
-                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">הוצאות רשות</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">- הוצאות רשות</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">ביצוע + תקורה + מקדמה</th>
-                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">קיזוזים</th>
-                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">שולם מצטבר</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">- קיזוזים</th>
+                  <th className="px-4 py-2 text-xs font-medium text-[#636c76]">- שולם מצטבר</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">יתרה לתשלום</th>
                   <th className="px-4 py-2 text-xs font-medium text-[#636c76]">סטטוס</th>
                   <th className="px-4 py-2"></th>
@@ -1106,9 +1071,9 @@ export default function ProjectDetailPage() {
                         {isLegacy(r) ? new Date(r.snapshot_date ?? r.created_at).toLocaleDateString('he-IL') : new Date(r.created_at).toLocaleString('he-IL')}
                       </td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">{money(n0(r.breakdown.incomeTotal))}</td>
-                      <td className="px-4 py-2 font-mono text-[#cf222e]">{money(-runRashut(r))}</td>
+                      <td className="px-4 py-2 font-mono text-[#1f2328]">{money(runRashut(r))}</td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">{money(runGross(r))}</td>
-                      <td className="px-4 py-2 font-mono text-[#cf222e]">{money(-runOffsets(r))}</td>
+                      <td className="px-4 py-2 font-mono text-[#1f2328]">{money(runOffsets(r))}</td>
                       <td className="px-4 py-2 font-mono text-[#1f2328]">
                         {editingRunId === r._id ? (
                           <div className="flex items-center gap-1 flex-wrap">
@@ -1120,7 +1085,7 @@ export default function ProjectDetailPage() {
                           </div>
                         ) : money(runPaidCumulative(r))}
                       </td>
-                      <td className="px-4 py-2 font-mono font-bold text-[#1f2328]">{money(runBalance(r))}</td>
+                      <td className="px-4 py-2 font-mono font-bold"><span dir="ltr" className={runBalance(r) < -0.005 ? 'text-[#cf222e]' : 'text-[#1f2328]'}>{money(runBalance(r))}</span></td>
                       <td className="px-4 py-2 text-xs">{isLegacy(r) ? <span className="text-[#636c76]">היסטורי ({r.source_tab})</span> : <ChargeBadge run={r} />}</td>
                       <td className="px-4 py-2 whitespace-nowrap">
                         <button onClick={() => setExpandedRunId(expandedRunId === r._id ? null : r._id)} className="text-xs text-[#0969da] hover:underline">
@@ -1164,18 +1129,22 @@ function LegacyRunDetails({ run }: { run: RunRecord }) {
   const b = run.breakdown;
   return (
     <div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-xs">
-        <Row label={'סה"כ התקבל ברשות'} value={n0(b.incomeTotal)} />
-        <Row label="הוצאות רשות" value={-n0(b.rashutExpensesTotal)} />
-        <Row label={'= סה"כ תקציב הפעלה למפעיל'} value={n0(b.operatorBudget)} strong />
-        <Row label={'סה"כ לתשלום בגין ביצוע ותקורה'} value={runExecution(run)} />
-        <Row label={'סה"כ לתשלום עבור מקדמה'} value={runAdvance(run)} />
-        <Row label="קיזוז עבור שיריונים" value={-n0(b.reservationsTotal)} />
-        <Row label="קיזוז כספי הורים" value={-n0(b.parentPaymentsTotal)} />
-        <Row label="כספים שעדיין לא התקבלו" value={-n0(b.receivablePending)} />
-        <Row label={'סה"כ שולם (מצטבר)'} value={-n0(run.paid_total)} />
-        <Row label={'= סה"כ יתרה לתשלום'} value={runBalance(run)} strong highlight />
-      </div>
+      <SettlementStatement
+        small
+        lines={[
+          { sign: '', label: 'התקבל ממשרד החינוך', value: n0(b.incomeTotal) },
+          { sign: '-', label: 'הוצאות רשות', value: n0(b.rashutExpensesTotal) },
+          { sign: '=', label: 'תקציב הפעלה למפעיל', value: n0(b.operatorBudget), kind: 'subtotal' },
+          { sign: '', label: 'ביצוע ותקורה', value: runExecution(run) },
+          { sign: '+', label: 'מקדמה', value: runAdvance(run) },
+          { sign: '=', label: 'סה"כ מגיע למפעיל', value: runGross(run), kind: 'subtotal' },
+          { sign: '-', label: 'שולם (מצטבר)', value: n0(run.paid_total) },
+          { sign: '-', label: 'כספי הורים', value: n0(b.parentPaymentsTotal) },
+          { sign: '-', label: 'קיזוז שיריונים', value: n0(b.reservationsTotal) },
+          { sign: '-', label: OVERRUN_LABEL, value: n0(b.receivablePending) },
+          { sign: '=', label: 'יתרה לתשלום', value: runBalance(run), kind: 'balance' },
+        ]}
+      />
       <p className="text-xs text-[#636c76] mt-2">
         הנתונים כפי שנרשמו בגיליון (טאב &quot;{run.source_tab}&quot;). היתרה היא זו שחושבה בגיליון עצמו; בחלק מהפרויקטים השיריונים כבר מנוכים בתוך הביצוע.
       </p>
@@ -1200,36 +1169,14 @@ function ChargeBadge({ run }: { run: RunRecord }) {
 }
 
 function LiveRunDetails({ run }: { run: RunRecord }) {
-  const b = run.breakdown;
-  const ministry = n0(b.ministryDeductionsTotal);
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-xs">
-      <Row label={'סה"כ התקבל ברשות'} value={n0(b.incomeTotal)} />
-      {ministry !== 0 && <Row label="קיזוז משרד — הזנה (נושאי חובה)" value={-ministry} />}
-      <Row label="הוצאות רשות" value={-(n0(b.rashutShareEffective) - ministry)} />
-      <Row label="= תקציב הפעלה למפעיל" value={n0(b.operatorBudget)} strong />
-      {n0(b.operatorExecutionOpeningTotal) !== 0 && <Row label="ביצוע — יתרת פתיחה מהגיליון (כולל תקורה)" value={n0(b.operatorExecutionOpeningTotal)} />}
-      <Row label="הוצאות מפעיל שנטענו" value={n0(b.operatorExpensesTotal)} />
-      {n0(b.reservationsInExecution) !== 0 && <Row label="שיריונים (נכללים בביצוע)" value={n0(b.reservationsInExecution)} />}
-      <Row label={`תקורה (${(n0(b.overheadPct) * 100).toFixed(1)}%)`} value={n0(b.overheadAmount)} />
-      <Row label={'= סה"כ לתשלום בגין ביצוע ותקורה'} value={runExecution(run)} strong />
-      <Row label={`מקדמה (${(n0(b.advancePct) * 100).toFixed(1)}%)`} value={runAdvance(run)} />
-      <Row label="קיזוז שיריונים" value={-deductedReservations(b)} />
-      <Row label="קיזוז כספי הורים" value={-n0(b.parentPaymentsTotal)} />
-      <Row label="כספים שעדיין לא התקבלו" value={-n0(b.receivablePending)} />
-      <Row label="שולם בדוחות קודמים" value={-n0(b.previouslyPaidTotal)} />
-      <Row label="= לתשלום בהודעה זו" value={n0(b.calculatedTotal)} strong highlight />
-      <Row label="שולם בפועל עבור הודעה זו" value={-n0(run.paid_total)} />
-      <Row label="= יתרה לתשלום" value={runBalance(run)} strong />
-    </div>
-  );
-}
-
-function Row({ label, value, strong, highlight }: { label: string; value: number; strong?: boolean; highlight?: boolean }) {
-  return (
-    <div className={`flex items-center justify-between p-2 rounded-lg ${highlight ? 'bg-[#ddf4ff]' : ''}`}>
-      <span className="text-[#636c76]">{label}</span>
-      <span className={`font-mono ${strong ? 'font-bold text-[#1f2328]' : 'text-[#1f2328]'}`}>{money(value)} ₪</span>
-    </div>
+    <SettlementStatement
+      small
+      lines={[
+        ...settlementLines(run.breakdown, 'לתשלום בהודעה זו'),
+        { sign: '-', label: 'שולם בפועל עבור הודעה זו', value: n0(run.paid_total) },
+        { sign: '=', label: 'יתרה אחרי התשלום', value: runBalance(run), kind: 'subtotal' },
+      ]}
+    />
   );
 }
