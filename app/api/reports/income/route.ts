@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/mongo';
+import { INVOICE_AMOUNT } from '@/lib/income-detail';
 import { yyyymmExprFromField } from '@/lib/report-date-utils';
 
 function yyyymmToDisplay(ym: number | null): string {
@@ -34,6 +35,7 @@ export async function GET() {
             _id: { code: '$_code', calc: '$_calcYM', tach: '$_tachYM' },
             name: { $first: '$תאור_נושא' },
             total: { $sum: '$יתרת_ביצוע_החודש' },
+            payment: { $sum: INVOICE_AMOUNT },
             rowsCount: { $sum: 1 },
           },
         },
@@ -47,6 +49,7 @@ export async function GET() {
       calcMonth: yyyymmToDisplay(r._id.calc),
       tachulaMonth: yyyymmToDisplay(r._id.tach),
       total: r.total ?? 0,
+      payment: r.payment ?? 0,
       rowsCount: r.rowsCount,
     }));
 

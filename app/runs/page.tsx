@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { exportToCsv } from '@/app/components/exportCsv';
 import { AgGridReact } from 'ag-grid-react';
@@ -11,6 +12,7 @@ import {
   useColumnAggTypes, withFooterCells, buildFooterRow, TableSummaryBar,
   footerRowStyle, footerRowHeight,
 } from '@/app/components/tableSummary';
+import { links } from '@/lib/dashboard';
 import { useColumnVisibility, ColumnPickerButton } from '@/app/components/columnPicker';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
@@ -49,7 +51,15 @@ function formatDateTime(dateStr: string): string {
 }
 
 const columnDefs: ColDef<RunRecord>[] = [
-  { field: 'run_id', headerName: 'מזהה ריצה', flex: 1, minWidth: 160, filter: true },
+  {
+    field: 'run_id',
+    headerName: 'מזהה ריצה',
+    flex: 1,
+    minWidth: 160,
+    filter: true,
+    cellRenderer: (p: { value: string; node: { rowPinned?: string | null } }) =>
+      p.value && !p.node.rowPinned ? <Link href={links.run(p.value)} className="text-[#0969da] hover:underline">{p.value}</Link> : p.value,
+  },
   { field: 'calc_month_display', headerName: 'חודש חישוב', width: 130 },
   { field: 'split_month_display', headerName: 'חודש פיצול', width: 130 },
   {
@@ -81,7 +91,11 @@ const columnDefs: ColDef<RunRecord>[] = [
 ];
 
 export default function RunsPage() {
-  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [allRuns, setRuns] = useState<RunRecord[]>([]);
+  // כרטיס "ריצות עם שגיאות" בדשבורד פותח את הרשימה מסוננת
+  const [onlyErrors, setOnlyErrors] = useState(false);
+  useEffect(() => setOnlyErrors(new URLSearchParams(window.location.search).get('status') === 'error'), []);
+  const runs = useMemo(() => (onlyErrors ? allRuns.filter((r) => r.status === 'error') : allRuns), [allRuns, onlyErrors]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -143,6 +157,13 @@ export default function RunsPage() {
         <h1 className="text-2xl font-bold text-[#1f2328] mb-1">היסטוריית ריצות</h1>
         <p className="text-[#636c76] text-sm">רשימת כל ריצות עיבוד הפקודות</p>
       </div>
+
+      {onlyErrors && (
+        <div className="mb-4 flex items-center gap-3 text-sm">
+          <span className="px-3 py-1 rounded-full bg-[#ffebe9] text-[#cf222e]">רק ריצות עם שגיאות</span>
+          <Link href="/runs" onClick={() => setOnlyErrors(false)} className="text-[#0969da] hover:underline">הצג את כל הריצות</Link>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="mb-4 p-4 bg-[#ffebe9] border border-[#cf222e] rounded-lg text-[#cf222e] text-sm">
