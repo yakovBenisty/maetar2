@@ -36,6 +36,9 @@ async function build(db: Db): Promise<void> {
     // הודעת חיוב ממתינה אחת לפרויקט — ראו app/api/settlement/runs
     await db.collection('SETTLEMENT_RUNS').createIndex({ project_id: 1 }, { name: 'one_pending', unique: true, partialFilterExpression: { status: 'pending' } })
     await db.collection('EXPENSE_ENTRIES').createIndex({ project_id: 1, kind: 1 }, { name: 'project_kind' })
+    // חיפוש אותו מסמך בפרויקטים אחרים — ראו lib/expense-duplicates.ts
+    await db.collection('EXPENSE_ENTRIES').createIndex({ invoice_number: 1 }, { name: 'invoice_number' })
+    await db.collection('EXPENSE_ENTRIES').createIndex({ tz: 1 }, { name: 'tz' })
   } catch (e) {
     console.error('[indexes] settlement failed:', e instanceof Error ? e.message : e)
   }

@@ -1,10 +1,10 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useState } from 'react';
-import { parseAmount, type ExpenseNature } from '@/lib/expense-parse';
+import { categoryMismatch, parseAmount, type ExpenseNature } from '@/lib/expense-parse';
 import { FIELDS, type FieldName } from '@/lib/expense-columns';
 import type { ExpenseKind } from '@/app/api/expenses/mappings/route';
-import ExpenseImport, { NATURE_LABELS, type UploadedFile } from './ExpenseImport';
+import ExpenseImport, { NATURE_LABELS, natureOptions, type UploadedFile } from './ExpenseImport';
 
 export type { ExpenseKind };
 
@@ -74,6 +74,7 @@ export default function ExpenseUpload({ projectId, kind, label, canEdit, isManag
   const [draft, setDraft] = useState<Draft>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [fileFilter, setFileFilter] = useState('');
+  const [canAddGeneral, setCanAddGeneral] = useState(false);
   const [limit, setLimit] = useState(PAGE);
 
   const load = useCallback(async () => {
@@ -83,6 +84,7 @@ export default function ExpenseUpload({ projectId, kind, label, canEdit, isManag
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'שגיאה בטעינת הרשימה');
       setEntries(data.entries ?? []);
+      setCanAddGeneral(data.canAddGeneral === true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'שגיאה');
     } finally {
@@ -127,7 +129,7 @@ export default function ExpenseUpload({ projectId, kind, label, canEdit, isManag
     const row = data.summary[0];
     if (row.status === 'invalid') setError(row.error);
     else if (row.status === 'skipped') setError('המסמך כבר קיים ולא נוסף שוב. לתיקון, ערוך את השורה הקיימת.');
-    else finish('השורה נוספה.');
+    else finish(row.warning ? `השורה נוספה. שים לב: ${row.warning}.` : 'השורה נוספה.');
   }
 
   async function handleSaveEdit() {
@@ -197,7 +199,7 @@ export default function ExpenseUpload({ projectId, kind, label, canEdit, isManag
       {editable && mode === 'import' && (
         <ExpenseImport
           key={replacing?.batchId ?? 'new'}
-          projectId={projectId} kind={kind} category={category} onCategory={setCategory} replacing={replacing}
+          projectId={projectId} kind={kind} category={category} onCategory={setCategory} canAddGeneral={canAddGeneral} replacing={replacing}
           onDone={finish} onCancel={() => { setMode('none'); setReplacing(null); }}
         />
       )}
@@ -205,11 +207,12 @@ export default function ExpenseUpload({ projectId, kind, label, canEdit, isManag
       {editable && mode === 'manual' && (
         <form onSubmit={handleAdd} className="mb-4 space-y-2 border border-[#d1d9e0] rounded-lg p-3 bg-[#f6f8fa]">
           <div className="flex gap-2">
-            {(Object.keys(NATURE_LABELS) as ExpenseNature[]).map((n) => (
+            {natureOptions(canAddGeneral).map((n) => (
               <button key={n} type="button" aria-pressed={nature === n} onClick={() => setNature(n)} className={`px-3 py-1 text-xs rounded-lg border ${nature === n ? 'bg-[#0969da] text-white border-[#0969da]' : 'bg-white text-[#636c76] border-[#d1d9e0]'}`}>{NATURE_LABELS[n]}</button>
             ))}
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">{fieldInputs(nature)}</div>
+          {categoryMismatch(nature, category) && <p className="text-xs text-[#9a6700]">⚠️ {categoryMismatch(nature, category)}</p>}
           <button type="submit" className="px-3 py-1.5 bg-[#1f883d] text-white text-xs font-medium rounded-lg hover:bg-[#1a7f37]">שמור שורה</button>
         </form>
       )}
@@ -269,7 +272,7 @@ export default function ExpenseUpload({ projectId, kind, label, canEdit, isManag
                     <td className="px-3 py-1.5 whitespace-nowrap space-x-2 space-x-reverse">
                       {canTouch(e.settled) ? (
                         <>
-                          <button className={link} onClick={() => { setMode('none'); setDraft(toDraft(e)); setEditing(editing === e._id ? null : e._id); }}>ערוך</button>
+                          {(canAddGeneral || (e.nature !== 'other' && e.source !== 'legacy_opening')) && <button className={link} onClick={() => { setMode('none'); setDraft(toDraft(e)); setEditing(editing === e._id ? null : e._id); }}>ערוך</button>}
                           <button className="text-[#cf222e] hover:underline" onClick={() => handleDelete(e)}>מחק</button>
                         </>
                       ) : e.settled && <span className="text-[#636c76]">בהודעת חיוב</span>}

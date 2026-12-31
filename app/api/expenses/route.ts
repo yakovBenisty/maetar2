@@ -4,8 +4,9 @@ import { auth } from '@/auth';
 import { getDb } from '@/lib/mongo';
 import { getSettlementRole } from '@/lib/settlement-auth';
 import {
-  OPERATOR_KINDS, auditExpenses, checkRemovable, checkWritable, getProjectAccess, isSettled, type AccessError,
+  GENERAL_DENIED, OPERATOR_KINDS, auditExpenses, checkRemovable, checkWritable, getProjectAccess, isSettled, mayAddGeneral, type AccessError,
 } from '@/lib/expense-access';
+import { existingKey, findElsewhere } from '@/lib/expense-duplicates';
 import type { ExpenseKind } from './mappings/route';
 import { buildRowKey, planUpload, sameSupplier, type ExpenseNature, type KeyFields } from '@/lib/expense-parse';
 
@@ -33,9 +34,6 @@ function normalizeRow(row: KeyFields): KeyFields & { description: string } {
   };
 }
 
-/** המזהה מחושב מהשדות ולא מ-row_key השמור: שורות ישנות נשמרו עם מזהה לפי ספק במקום תאריך. */
-const existingKey = (e: Document) => buildRowKey({ ...(e as unknown as KeyFields), date: isoDay(e.date) }).key;
-
 export async function GET(req: NextRequest) {
   const session = await auth();
   const projectId = req.nextUrl.searchParams.get('project_id');
@@ -51,7 +49,10 @@ export async function GET(req: NextRequest) {
   if (access.isOperator) filter.kind = kind ? { $in: OPERATOR_KINDS.filter((k) => k === kind) } : { $in: OPERATOR_KINDS };
 
   const entries = await db.collection('EXPENSE_ENTRIES').find(filter, { projection: { raw: 0 } }).sort({ uploaded_at: -1, _id: 1 }).toArray();
-  return NextResponse.json({ entries: entries.map((e) => ({ ...e, _id: String(e._id), settled: isSettled(access, e) })) });
+  return NextResponse.json({
+    entries: entries.map((e) => ({ ...e, _id: String(e._id), settled: isSettled(access, e) })),
+    canAddGeneral: await mayAddGeneral(db, session?.user?.email),
+  });
 }
 
 /**
@@ -89,6 +90,7 @@ export async function POST(req: NextRequest) {
   const col = db.collection('EXPENSE_ENTRIES');
   const email = session?.user?.email ?? '';
   const rows = body.rows.map(normalizeRow);
+  if (rows.some((row) => row.nature === 'other') && !(await mayAddGeneral(db, email))) return fail(GENERAL_DENIED);
   const existing = await col.find({ project_id, kind }, { projection: { raw: 0 } }).toArray();
 
   // קבוצה שמוחלפת כולה לא נחשבת "קיימת" בבדיקת הכפילויות
@@ -100,6 +102,13 @@ export async function POST(req: NextRequest) {
   const kept = existing.filter((e) => !wholeSet.includes(e)).map((e) => ({ entry: e, key: existingKey(e), tax_id: str(e.tax_id) }));
 
   const plan = planUpload(rows, kept.filter((k) => k.key), strategy === 'replace');
+  const elsewhere = await findElsewhere(
+    db, project_id, kind, plan.map((x, i) => ({ key: x.key, tax_id: rows[i].tax_id, row: rows[i] })), access.isOperator ? email : null,
+  );
+  for (const item of plan) {
+    const found = elsewhere.get(item.key);
+    if (found) item.warning = [item.warning, found].filter(Boolean).join('; ');
+  }
   const accepted = rows.map((row, i) => ({ row, i, ...plan[i] })).filter((r) => r.status === 'imported' || r.status === 'replaced');
   const replacedRows = accepted.filter((r) => r.status === 'replaced');
   const toRemove = accepted.length === 0 ? [] : [
@@ -157,6 +166,14 @@ export async function PATCH(req: NextRequest) {
   // יתרת פתיחה היא סכום מרוכז בלי מזהה מסמך
   const { key, error } = entry.source === 'legacy_opening' && row.amount !== null ? { key: entry.row_key, error: undefined } : buildRowKey(row);
   if (error) return fail({ error, status: 400 });
+  if (row.nature === 'other' && !(await mayAddGeneral(db, session?.user?.email))) return fail(GENERAL_DENIED);
+  // שורות נוספות של אותו מסמך מותרות; אסור רק להפוך שורה למסמך אחר שכבר קיים
+  if (key !== existingKey(entry) && entry.source !== 'legacy_opening') {
+    const others = await col.find({ project_id: entry.project_id, kind: entry.kind, _id: { $ne: entry._id } }, { projection: { raw: 0 } }).toArray();
+    if (others.some((o) => existingKey(o) === key && sameSupplier(str(o.tax_id), row.tax_id))) {
+      return fail({ error: 'כבר קיים מסמך עם אותו מזהה. השורה לא שונתה.', status: 409 });
+    }
+  }
 
   const after = {
     ...row,

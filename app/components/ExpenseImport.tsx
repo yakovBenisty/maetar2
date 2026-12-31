@@ -1,11 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import { parseAmount, parseDate, parseMonth, parsePasted, toTable, type ExpenseNature, type ParsedTable, type RowPlan } from '@/lib/expense-parse';
+import { categoryMismatch, parseAmount, parseDate, parseMonth, parsePasted, type ExpenseNature, type ParsedTable, type RowPlan } from '@/lib/expense-parse';
 import { FIELDS, detectColumns, detectNature, headerSignature, type ColumnMap, type FieldName } from '@/lib/expense-columns';
+import { readWorkbook } from '@/lib/read-workbook';
 import type { ExpenseKind } from '@/app/api/expenses/mappings/route';
 
 export const NATURE_LABELS: Record<ExpenseNature, string> = { salary: 'תלושי שכר', invoice: 'חשבוניות', other: 'כללי (סכום ופרוט)' };
+
+export const natureOptions = (canAddGeneral: boolean) =>
+  (Object.keys(NATURE_LABELS) as ExpenseNature[]).filter((n) => n !== 'other' || canAddGeneral);
 
 export interface UploadedFile { batchId: string; name: string; category: string }
 
@@ -14,6 +18,7 @@ interface Props {
   kind: ExpenseKind;
   category: string;
   onCategory: (c: string) => void;
+  canAddGeneral: boolean;
   /** קובץ קיים שהטעינה הזו מחליפה */
   replacing: UploadedFile | null;
   onDone: (message: string) => void;
@@ -34,7 +39,7 @@ const STATUS: Record<RowPlan['status'], { label: string; color: string }> = {
   invalid: { label: 'חסר נתון, לא תיטען', color: 'text-[#cf222e]' },
 };
 
-export default function ExpenseImport({ projectId, kind, category, onCategory, replacing, onDone, onCancel }: Props) {
+export default function ExpenseImport({ projectId, kind, category, onCategory, canAddGeneral, replacing, onDone, onCancel }: Props) {
   const isReservation = kind === 'reservation';
   const [nature, setNature] = useState<ExpenseNature>('invoice');
   const [fileName, setFileName] = useState('');
@@ -68,7 +73,7 @@ export default function ExpenseImport({ projectId, kind, category, onCategory, r
       if (!category && saved.category) onCategory(saved.category);
       return;
     }
-    const kindOfFile = forced ?? detectNature(next) ?? 'other';
+    const kindOfFile = forced ?? detectNature(next) ?? (canAddGeneral ? 'other' : 'invoice');
     const found = detectColumns(next, kindOfFile, isReservation);
     setNature(kindOfFile);
     setColumns(found.columns);
@@ -82,14 +87,7 @@ export default function ExpenseImport({ projectId, kind, category, onCategory, r
     if (!file) return;
     setError('');
     try {
-      const XLSX = await import('xlsx');
-      const wb = file.name.toLowerCase().endsWith('.csv')
-        ? XLSX.read(await file.text(), { type: 'string', raw: true })
-        : XLSX.read(await file.arrayBuffer(), { type: 'array' });
-      const tables = wb.SheetNames
-        .map((name) => ({ name, table: toTable(XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: '' })) }))
-        .filter((t) => t.table.rows.length > 0);
-      if (tables.length === 0) throw new Error('לא נמצאו שורות בקובץ');
+      const tables = await readWorkbook(file);
       setSheets(tables);
       setFileName(file.name);
       await identify(tables[0].table);
@@ -197,7 +195,7 @@ export default function ExpenseImport({ projectId, kind, category, onCategory, r
         <div className="space-y-3 pt-2 border-t border-[#d1d9e0]">
           <div className="flex items-center gap-2 flex-wrap text-xs text-[#636c76]">
             <span>אזור דיווח:</span>
-            {(Object.keys(NATURE_LABELS) as ExpenseNature[]).map((n) => (
+            {natureOptions(canAddGeneral).map((n) => (
               <button key={n} aria-pressed={nature === n} onClick={() => identify(table, n)} className={`px-3 py-1 rounded-lg border ${nature === n ? 'bg-[#0969da] text-white border-[#0969da]' : 'bg-white border-[#d1d9e0]'}`}>
                 {isReservation && n === 'invoice' ? 'הזמנות' : NATURE_LABELS[n]}
               </button>
@@ -247,6 +245,7 @@ export default function ExpenseImport({ projectId, kind, category, onCategory, r
             </tbody>
           </table>
 
+          {categoryMismatch(nature, category) && <p className="text-xs text-[#9a6700]">⚠️ {categoryMismatch(nature, category)}</p>}
           <div className="flex items-center gap-3 flex-wrap">
             {!replacing && (
               <label className="text-xs text-[#636c76]">

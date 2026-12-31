@@ -152,12 +152,27 @@ export function planUpload(rows: KeyFields[], existing: { key: string; tax_id?: 
     if (k.key) note(k.key, row.tax_id);
     return k;
   });
+  const seen = new Set<string>();
   return rows.map((row, i) => {
     const { key, error } = keys[i];
     if (error) return { key: '', status: 'invalid', error };
+    const line = [key, row.tax_id, row.amount, row.description].join('|');
+    const repeated = seen.has(line);
+    seen.add(line);
     const named = [...suppliers.get(key)!].filter(Boolean);
-    const warning = row.nature === 'invoice' && named.length > 1 ? `חשבונית ${row.invoice_number} מופיעה באותו תאריך אצל כמה ספקים` : undefined;
+    const warning = [
+      row.nature === 'invoice' && named.length > 1 && `חשבונית ${row.invoice_number} מופיעה באותו תאריך אצל כמה ספקים`,
+      repeated && 'שורה זהה לגמרי מופיעה פעמיים בקובץ',
+    ].filter(Boolean).join('; ');
     const exists = (known.get(key) ?? []).some((tax) => sameSupplier(tax, row.tax_id));
     return { key, status: !exists ? 'imported' : replace ? 'replaced' : 'skipped', ...(warning ? { warning } : {}) };
   });
+}
+
+/** קטגוריה שאינה מתאימה לאזור הדיווח, למשל חשבונית שמסומנת כשכר. null = אין סתירה. */
+export function categoryMismatch(nature: ExpenseNature, category: string): string | null {
+  const c = category.trim();
+  if (nature === 'invoice' && c === 'שכר') return 'הקטגוריה היא "שכר" אבל אזור הדיווח הוא חשבוניות';
+  if (nature === 'salary' && ['רכש', 'חוגים', 'אבטחה', 'הזנה'].includes(c)) return `הקטגוריה היא "${c}" אבל אזור הדיווח הוא תלושי שכר`;
+  return null;
 }

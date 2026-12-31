@@ -31,11 +31,12 @@ export async function POST(req: NextRequest) {
   if (err) return err;
 
   const body = await req.json();
-  const { email, firstName, lastName, role } = body as {
+  const { email, firstName, lastName, role, can_add_general } = body as {
     email: string;
     firstName: string;
     lastName: string;
     role: 'user' | 'admin' | 'program_manager' | 'operator' | 'super_admin';
+    can_add_general?: boolean;
   };
 
   if (!email || !firstName || !lastName) {
@@ -53,7 +54,10 @@ export async function POST(req: NextRequest) {
   await db.collection('USERS').updateOne(
     { email },
     {
-      $set: { email, firstName, lastName, role, updatedAt: new Date() },
+      $set: {
+        email, firstName, lastName, role, updatedAt: new Date(),
+        ...(typeof can_add_general === 'boolean' ? { can_add_general } : {}),
+      },
       $setOnInsert: { createdAt: new Date() },
     },
     { upsert: true }

@@ -80,3 +80,15 @@ export async function auditExpenses(
     before.map(({ raw: _raw, ...entry }) => ({ project_id: projectId, action, entry, ...(after ? { after } : {}), by, at })),
   );
 }
+
+/**
+ * הרשאה לשורה כללית (סכום ופרוט, בלי מזהה מסמך), מהגדרות המשתמש. נקראת מהמסד ולא מה-session,
+ * כדי ששינוי יחול מיד. חלה על כולם, גם על מנהלים.
+ */
+export async function mayAddGeneral(db: Db, email: string | null | undefined): Promise<boolean> {
+  if (!email) return false;
+  const user = await db.collection('USERS').findOne({ email }, { projection: { can_add_general: 1 } });
+  return user?.can_add_general === true;
+}
+
+export const GENERAL_DENIED: AccessError = { error: 'שורה כללית (סכום ופרוט) מותרת רק למי שקיבל הרשאה במסך המשתמשים', status: 403 };

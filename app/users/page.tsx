@@ -19,6 +19,7 @@ interface UserRecord {
   firstName: string;
   lastName: string;
   role: UserRole;
+  can_add_general?: boolean;
   createdAt?: string;
 }
 
@@ -27,6 +28,7 @@ const EMPTY_FORM: Omit<UserRecord, 'createdAt'> = {
   firstName: '',
   lastName: '',
   role: 'user',
+  can_add_general: false,
 };
 
 export default function UsersPage() {
@@ -81,7 +83,7 @@ export default function UsersPage() {
   }
 
   function openEdit(u: UserRecord) {
-    setForm({ email: u.email, firstName: u.firstName, lastName: u.lastName, role: u.role });
+    setForm({ email: u.email, firstName: u.firstName, lastName: u.lastName, role: u.role, can_add_general: u.can_add_general === true });
     setEditingEmail(u.email);
     setShowForm(true);
     setSuccess('');
@@ -218,6 +220,13 @@ export default function UsersPage() {
                 &quot;מנהל תוכנית&quot; ו&quot;מנהל מערכת&quot; מקבלים גישה מלאה למודול ההתחשבנות. &quot;מפעיל&quot; רואה רק פרויקטים שהוקצו לו (לפי כתובת המייל) במסך ניהול הפרויקטים.
               </p>
             </div>
+            <label className="sm:col-span-2 flex items-start gap-2 text-sm text-[#1f2328]">
+              <input type="checkbox" checked={form.can_add_general === true} onChange={(e) => setForm({ ...form, can_add_general: e.target.checked })} className="mt-1" />
+              <span>
+                רשאי להוסיף שורה כללית (סכום ופרוט) בהוצאות פרויקט
+                <span className="block text-xs text-[#8c959f]">שורה כזו אינה נבדקת מול מספר חשבונית או ת.ז. נדרש גם למנהלים.</span>
+              </span>
+            </label>
             <div className="sm:col-span-2 flex gap-2 justify-end pt-2">
               <button
                 type="button"
@@ -278,6 +287,7 @@ export default function UsersPage() {
                     >
                       {ROLE_LABELS[u.role] ?? u.role}
                     </span>
+                    {u.can_add_general && <span className="mr-2 text-xs text-[#636c76]">+ שורה כללית</span>}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex gap-2">

@@ -7,6 +7,7 @@ import Link from 'next/link';
 import ExpenseUpload, { type ExpenseKind } from '@/app/components/ExpenseUpload';
 import IncomeByMonth, { type IncomeMonthsData } from '@/app/components/IncomeByMonth';
 import { chargeStatus, type ChargeStatus } from '@/lib/charges';
+import MinistryReport from '@/app/components/MinistryReport';
 import MultiSelectSearch from '@/app/components/MultiSelectSearch';
 
 type ReservationsMode = 'expense' | 'deduct';
@@ -185,7 +186,7 @@ function money(n: number): string {
   return (Math.abs(n) < 0.005 ? 0 : n).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-const TABS = ['מצב נוכחי', 'הכנסות משרד החינוך', 'פרמטרים', 'הוצאות וקיזוזים', 'הודעות חיוב ותשלומים'] as const;
+const TABS = ['מצב נוכחי', 'הכנסות משרד החינוך', 'פרמטרים', 'הוצאות וקיזוזים', 'הודעות חיוב ותשלומים', 'דיווח למשרד'] as const;
 type Tab = typeof TABS[number];
 
 export default function ProjectDetailPage() {
@@ -628,7 +629,7 @@ export default function ProjectDetailPage() {
       {error && <div className="mb-4 p-3 bg-[#fff0f0] border border-[#ffb3b3] rounded-lg text-sm text-[#cf222e]">{error}</div>}
 
       <div className="flex gap-1 mb-4 border-b border-[#d1d9e0]">
-        {TABS.map((t) => (
+        {TABS.filter((t) => canManage || t !== 'דיווח למשרד').map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -1068,6 +1069,8 @@ export default function ProjectDetailPage() {
           </div>
         );
       })()}
+
+      {tab === 'דיווח למשרד' && canManage && <MinistryReport projectId={id} locked={locked} />}
 
       {tab === 'הודעות חיוב ותשלומים' && (
         <div className="space-y-4">

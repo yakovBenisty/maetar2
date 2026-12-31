@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAmount, parseDate, parseMonth, parsePasted, planUpload, toTable, type KeyFields } from '../lib/expense-parse.ts';
+import { categoryMismatch, parseAmount, parseDate, parseMonth, parsePasted, planUpload, toTable, type KeyFields } from '../lib/expense-parse.ts';
 
 test('amounts', () => {
   const cases: [unknown, number | null][] = [['1,234.50', 1234.5], ['₪ 1,234', 1234], ['(500)', -500], ['500-', -500], ['-7', -7], ['−7', -7], [0, 0], ['', null], ['abc', null], ['1-2', null], [NaN, null]];
@@ -56,4 +56,16 @@ test('the same number and date at another supplier is loaded with a warning', ()
 test('rows that cannot be identified are reported, not loaded as zero', () => {
   assert.deepEqual(statuses([salary(null), invoice('55', null), { nature: 'other', amount: 5 }, { nature: 'other', amount: 5, description: 'אבטחה' }]),
     ['invalid', 'invalid', 'invalid', 'imported']);
+});
+
+test('two identical lines in one file are flagged, different lines of one invoice are not', () => {
+  const plan = planUpload([invoice('55'), { ...invoice('55'), amount: 6 }, invoice('55')], [], false);
+  assert.deepEqual(plan.map((r) => r.status), ['imported', 'imported', 'imported']);
+  assert.deepEqual(plan.map((r) => !!r.warning), [false, false, true]);
+});
+
+test('category that contradicts the report area', () => {
+  assert.ok(categoryMismatch('invoice', ' שכר '));
+  assert.ok(categoryMismatch('salary', 'רכש'));
+  for (const [n, c] of [['invoice', 'שכר חוגים'], ['invoice', 'רכש'], ['salary', 'שכר'], ['other', 'שכר'], ['salary', 'השתלמויות']] as const) assert.equal(categoryMismatch(n, c), null);
 });
